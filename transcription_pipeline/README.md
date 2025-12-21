@@ -15,6 +15,7 @@
   * ~20.74x cheaper to run on GPU cloud!
   * Based on the benchmarks for [`insanely-fast-whisper`](https://github.com/Vaibhavs10/insanely-fast-whisper?tab=readme-ov-file), via batching and fp16 and bettertransformer framework, we can transcribe at 30x realtime.
   * That means we can transcribe 30(60) = 1800 mins of audio in an hour or for $2.50. That means ~30 videos of 1 hr lectures transcribed at $2.50. Even if this is an optimistic estimate, that's significantly cheaper than any managed service. 
+* whisper-large-v3 is the go-to model right now, but we should also look into the [new nvidia parakeet model](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
   
 ## Installing Nvidia Drivers and CUDA on Ubuntu PC
 
