@@ -1,4 +1,5 @@
 accelerate
+cmake
 ninja
 packaging
 redis

@@ -1,9 +1,6 @@
-"""
-Pull tasks from Redis queue/instance in fly.io/Upstash or PC
-"""
+from llama_cpp import Llama
 import json
 import os
-import redis
 import torch
 from transformers import pipeline
 from transformers.utils import is_flash_attn_2_available
@@ -125,8 +122,26 @@ def init_collection(client: typesense.Client) -> None:
     print(f"Initialized new collection: {init_collection_response}")
 
 
+def gen_summary(llm: Llama, transcription_chunks: TranscriptionChunks) -> str:
+    transcription = " ".join([chunk["text"] for chunk in transcription_chunks])
+    summarization_prompt = f"""
+        You are a smart assistant who can summarize the most salient and important points of college lectures, specifically math and science.
+        Given the below spoken words by a lecturer, give me the summary in 100 words or less and only the summary: {transcription}
+    """
+    summary = llm(
+        summarization_prompt,
+        max_tokens=150,
+        temperature=0
+    )
+    print(f"Generated summary: {summary}")
+    return summary
+
+
 def upload_transcription_data_to_typesense(
-    typesense_client: typesense.Client, transcription_chunks: TranscriptionChunks, metadata_filepath: str
+    typesense_client: typesense.Client, 
+    transcription_chunks: TranscriptionChunks, 
+    metadata_filepath: str,
+    summary: str,
 ) -> None:
     """Index data from transcription files to typesense collection"""
     with open(metadata_filepath, 'r') as fd:
@@ -140,6 +155,7 @@ def upload_transcription_data_to_typesense(
         
         # Create and upload to Typesense collection
         try:
+            # TODO: Redundant data: can optimize by storing this in some other metadata store
             transcription_doc = {
                 "id": f"{video_metadata['id']}_{chunk_idx}",
                 "video_id": video_metadata["id"],
@@ -153,6 +169,7 @@ def upload_transcription_data_to_typesense(
                 "end_time": int(round(end_ts, 0)) if end_ts is not None else 0,
                 "content": text,
                 "thumbnail_url": video_metadata["thumbnail"],
+                "summary": summary,
             }
             transcription_docs.append(transcription_doc)
         except KeyError as e:
@@ -188,12 +205,15 @@ def exec_task():
     #     video_id = task_info["video_id"]
     #     print(f"Popped task {task_id}: {video_id}")
     
+    # Download and setup LLM
+    llm = Llama.from_pretrained(repo_id="TheBloke/Mistral-7B-Instruct-v0.1-GGUF", filename="*Q8_0.gguf", verbose=False, n_gpu_layers=-1, n_ctx=8192)
+
     # TODO: Run hardcoded version for now; remove later
     audio_filepath, metadata_filepath = extract_audio_and_metadata_from_video(
         "https://www.youtube.com/watch?v=I2ZK3ngNvvI"
     )
-
     transcription_chunks = transcribe_video(audio_filepath)
+    audio_summary = gen_summary(llm, transcription_chunks)
 
     typesense_client = init_search_client()
     # typesense_client.collections[COLLECTION_NAME].delete()
@@ -201,7 +221,7 @@ def exec_task():
         init_collection(typesense_client)
     except typesense.exceptions.ObjectAlreadyExists:
         pass
-    upload_transcription_data_to_typesense(typesense_client, transcription_chunks, metadata_filepath)
+    upload_transcription_data_to_typesense(typesense_client, transcription_chunks, metadata_filepath, audio_summary)
 
 
 if __name__ == "__main__":

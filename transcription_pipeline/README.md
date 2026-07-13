@@ -33,19 +33,6 @@ Was a huge pain in the ass to download Nvidia drivers on my Ubuntu PC; I've lost
 
 Even installing these packages for the Dockerfile from a base Ubuntu image on Fly.io GPU servers was a bit of a pain (not as much as installing them locally though).
 
-## Useful Fly Commands
-
-```bash
-# Run within same dir as fly.toml; otherwise, auth and cmds won't work!
-fly status  # Check if machines are running
-fly machine start  # Start machine again
-fly machine stop  # Stop machine if running
-fly deploy  # Deploys app (according to fly.toml and Dockerfile)
-fly ssh console  # Run cmds directly on fly machine (after machine is started)
-fly ssh console -a video-transcription -C "cat /data/transcriptions/Lecture_1_Part_1_-_Introduction_and_Motivation-[0YqjeqLhDDE]"
-LPOP transcription_task_queue  # redis-cli cmd to get data
-```
-
 ## Ideas
 
 * If we decide to use GPUs for the Kubernetes workers, we can run [this Whisper model code](https://github.com/Vaibhavs10/insanely-fast-whisper) on a GPU worker
