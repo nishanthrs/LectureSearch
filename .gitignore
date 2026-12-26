@@ -8,5 +8,8 @@ search_backend/*.log
 transcription_pipeline/*.wav
 transcription_pipeline/*.info.json
 transcription_pipeline/*.log
+transcription_pipeline/.venv/
+transcription_pipeline/logs/
+__pycache__/
 
 .vscode/

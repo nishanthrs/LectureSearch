@@ -2,8 +2,11 @@ accelerate
 cmake
 ninja
 packaging
-redis
 torch
 transformers
 typesense
 yt_dlp
+modal
+mlx-whisper
+requests
+
