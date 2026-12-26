@@ -118,6 +118,8 @@ def _render_transcription(
                 lines.append(f"billed_audio_seconds: {float(usage['seconds']):.2f}")
         if result.extra and result.extra.get("chunks"):
             lines.append(f"chunks: {result.extra['chunks']}")
+        if result.extra and result.extra.get("parallel_requests"):
+            lines.append(f"parallel_requests: {result.extra['parallel_requests']}")
 
         for segment in result.segments:
             text = " ".join(str(segment.text).split())

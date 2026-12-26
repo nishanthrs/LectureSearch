@@ -163,10 +163,16 @@ def _log_openrouter_timings(
     request = or_timings.get("request")
     if request is not None:
         timings["openrouter_request"] = float(request)
-        chunk_label = "chunk" if chunks == 1 else "chunks"
+        if chunks > 1:
+            parallel = int(result.extra.get("parallel_requests") or 1)
+            detail = (
+                f"{len(result.segments)} segments, {chunks} chunks, "
+                f"{parallel} in parallel"
+            )
+        else:
+            detail = f"{len(result.segments)} segments, 1 chunk"
         print(
-            f"    openrouter request: {request:.2f}s "
-            f"({len(result.segments)} segments, {chunks} {chunk_label})",
+            f"    openrouter request: {request:.2f}s ({detail})",
             flush=True,
         )
     if chunking is not None and chunks > 1:

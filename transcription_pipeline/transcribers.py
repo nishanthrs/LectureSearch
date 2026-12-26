@@ -11,6 +11,7 @@ import os
 import re
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -299,11 +300,14 @@ def transcribe_openrouter(
     max_chunk_seconds: int = DEFAULT_MAX_CHUNK_SECONDS,
     max_attempts: int = 4,
     timeout: tuple[float, float] = (30.0, 600.0),
+    max_workers: int = 4,
 ) -> TranscriptResult:
     """Transcribe an audio file through OpenRouter's audio transcription endpoint.
 
-    Long audio is split into MP3 chunks under the upload size limit; chunk
-    timestamps are shifted back to the original audio timeline before merging.
+    Long audio is split into MP3 chunks under the upload size limit; chunks are
+    transcribed in parallel (up to ``max_workers`` concurrent requests), then
+    merged in chunk order with timestamps shifted back onto the original audio
+    timeline.
     """
     api_key = api_key or load_openrouter_api_key()
 
@@ -321,14 +325,38 @@ def transcribe_openrouter(
         chunks = split_audio(audio_path, chunk_dir, max_chunk_seconds)
         chunking_seconds = time.perf_counter() - chunking_started
         chunk_count = len(chunks)
+        workers = max(1, min(max(1, int(max_workers)), chunk_count))
 
-        for chunk_path, offset in chunks:
-            request_started = time.perf_counter()
-            payload = _openrouter_transcribe_chunk(
-                chunk_path, api_key, language, max_attempts, timeout, model=model
-            )
-            request_seconds += time.perf_counter() - request_started
+        chunk_results: list[tuple[int, float, dict[str, Any]]] = []
+        request_started = time.perf_counter()
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="openrouter-chunk"
+        ) as executor:
+            futures = {
+                executor.submit(
+                    _openrouter_transcribe_chunk,
+                    chunk_path,
+                    api_key,
+                    language,
+                    max_attempts,
+                    timeout,
+                    model,
+                ): (index, offset)
+                for index, (chunk_path, offset) in enumerate(chunks)
+            }
+            try:
+                for future in as_completed(futures):
+                    index, offset = futures[future]
+                    chunk_results.append((index, offset, future.result()))
+            except Exception:
+                for future in futures:
+                    future.cancel()
+                raise
+        request_seconds = time.perf_counter() - request_started
+        # Merge in original chunk order regardless of completion order.
+        chunk_results.sort(key=lambda item: item[0])
 
+        for _index, offset, payload in chunk_results:
             chunk_text = str(payload.get("text") or "").strip()
             if chunk_text:
                 texts.append(chunk_text)
@@ -370,6 +398,7 @@ def transcribe_openrouter(
         extra["usage"] = usage_totals
     if chunk_count > 1:
         extra["chunks"] = chunk_count
+        extra["parallel_requests"] = workers
 
     return TranscriptResult(
         provider="openrouter",

@@ -108,7 +108,7 @@ The CLI also prints a timing line for each high-level step to stdout as it runs 
 Notes:
 
 * Audio is downloaded with yt-dlp, converted to 16 kHz mono MP3 (48 kbps) with ffmpeg, and deleted after transcription.
-* OpenRouter limits uploads to 25 MB, so audio longer than 60 minutes is split into chunks and chunk timestamps are shifted back onto the full video timeline.
+* OpenRouter limits uploads to 25 MB, so audio longer than 60 minutes is split into chunks. Chunks are transcribed in parallel with a `ThreadPoolExecutor` (up to 4 concurrent requests) and merged in order, with timestamps shifted back onto the full video timeline.
 * The first local run downloads the MLX Whisper model (~1.6 GB) from Hugging Face (cached in `~/.cache/huggingface`).
 * If a stage fails, the error is recorded in that video's log file and the CLI continues with the remaining videos (exit code is non-zero if any video failed).
 
