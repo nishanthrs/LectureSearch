@@ -1,18 +1,18 @@
 from llama_cpp import Llama
 import json
 import os
+from typing import Any, Dict, List, Optional
+
+import redis
 import torch
+import typesense
+import yt_dlp
 from transformers import pipeline
 from transformers.utils import is_flash_attn_2_available
-import typesense
-from typing import Any, Dict, List, Optional
-import yt_dlp
 
 
 # TODO: Set these as Fly secrets: https://fly.io/docs/reference/secrets/ or env vars in Dockerfile
 COLLECTION_NAME = "educational_video_transcriptions"
-UPSTASH_REDIS_URL = "redis://default:dc4072d39b6745739f01b6c14cc2a658@fly-lecturesearch-web-redis.upstash.io:6379"
-QUEUE_NAME = "transcription_tasks_queue"
 
 TranscriptionChunks = List[Dict[str, Any]]
 
@@ -31,14 +31,17 @@ def _remove_file(ext: str) -> None:
         if file.endswith(ext):
             os.remove(file)
 
+
 def extract_audio_and_metadata_from_video(yt_url: str) -> str:
     """Download YT video as audio file"""
     yt_dlp_opts = {
         "format": "wav/bestaudio/best",
-        "postprocessors": [{  # Extract audio using ffmpeg
-            'key': 'FFmpegExtractAudio',
-            'preferredcodec': 'wav',
-        }],
+        "postprocessors": [
+            {  # Extract audio using ffmpeg
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "wav",
+            }
+        ],
         "prefer_ffmpeg": True,
         "audioquality": 0,
         "restrictfilenames": True,
@@ -69,9 +72,11 @@ def transcribe_video(audio_filepath: str) -> TranscriptionChunks:
         model="openai/whisper-large-v3",
         torch_dtype=torch.float16,
         device_map="cuda:0",
-        model_kwargs={"attn_implementation": "flash_attention_2"} 
-        if is_flash_attn_2_available() 
-        else {"attn_implementation": "sdpa"},
+        model_kwargs=(
+            {"attn_implementation": "flash_attention_2"}
+            if is_flash_attn_2_available()
+            else {"attn_implementation": "sdpa"}
+        ),
         generate_kwargs=generate_kwargs,
     )
     transcription_output = pipe(
@@ -86,15 +91,19 @@ def transcribe_video(audio_filepath: str) -> TranscriptionChunks:
 
 def init_search_client() -> typesense.Client:
     """Init Typesense client to communicate with Typesense server"""
-    client = typesense.Client({
-        "api_key": os.environ["TYPESENSE_API_KEY"],
-        "nodes": [{
-            "host": "typesense-search-idx.fly.dev",
-            "port": "443",
-            "protocol": "https",
-        }],
-        "connection_timeout_seconds": 2.0,
-    })
+    client = typesense.Client(
+        {
+            "api_key": os.environ["TYPESENSE_API_KEY"],
+            "nodes": [
+                {
+                    "host": "typesense-search-idx.fly.dev",
+                    "port": "443",
+                    "protocol": "https",
+                }
+            ],
+            "connection_timeout_seconds": 2.0,
+        }
+    )
     return client
 
 
@@ -138,13 +147,13 @@ def gen_summary(llm: Llama, transcription_chunks: TranscriptionChunks) -> str:
 
 
 def upload_transcription_data_to_typesense(
-    typesense_client: typesense.Client, 
-    transcription_chunks: TranscriptionChunks, 
+    typesense_client: typesense.Client,
+    transcription_chunks: TranscriptionChunks,
     metadata_filepath: str,
     summary: str,
 ) -> None:
     """Index data from transcription files to typesense collection"""
-    with open(metadata_filepath, 'r') as fd:
+    with open(metadata_filepath, "r") as fd:
         video_metadata = json.load(fd)
 
     transcription_docs = []
@@ -152,7 +161,7 @@ def upload_transcription_data_to_typesense(
         start_ts, end_ts = chunk["timestamp"]
         print(f"Timestamps: {start_ts, end_ts}")
         text = chunk["text"]
-        
+
         # Create and upload to Typesense collection
         try:
             # TODO: Redundant data: can optimize by storing this in some other metadata store
@@ -173,7 +182,9 @@ def upload_transcription_data_to_typesense(
             }
             transcription_docs.append(transcription_doc)
         except KeyError as e:
-            print(f"Could not find key {e} in metadata file {metadata_filepath}. Skipping this video.")
+            print(
+                f"Could not find key {e} in metadata file {metadata_filepath}. Skipping this video."
+            )
             continue
 
     _remove_file(".wav")
@@ -204,9 +215,6 @@ def exec_task():
     #     task_id = task_info["id"]
     #     video_id = task_info["video_id"]
     #     print(f"Popped task {task_id}: {video_id}")
-    
-    # Download and setup LLM
-    llm = Llama.from_pretrained(repo_id="TheBloke/Mistral-7B-Instruct-v0.1-GGUF", filename="*Q8_0.gguf", verbose=False, n_gpu_layers=-1, n_ctx=8192)
 
     # TODO: Run hardcoded version for now; remove later
     audio_filepath, metadata_filepath = extract_audio_and_metadata_from_video(
