@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import re
 import time
-from dataclasses import dataclass
-from typing import Any, Optional
+from dataclasses import dataclass, field
+from typing import Any, Optional, Sequence
+from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
 
@@ -40,6 +41,19 @@ class VideoRef:
     video_id: str
     url: str
     title: str = ""
+    playlist_ids: list[str] = field(default_factory=list)
+    playlist_titles: list[str] = field(default_factory=list)
+
+
+def _extract_youtube_list_id(url: str) -> Optional[str]:
+    """Return the ``list=`` query parameter of a YouTube URL, if present."""
+    try:
+        values = parse_qs(urlparse(url).query).get("list")
+    except ValueError:
+        return None
+    if values and values[0]:
+        return values[0]
+    return None
 
 
 def resolve_videos(url: str, limit: Optional[int] = None) -> list[VideoRef]:
@@ -47,8 +61,18 @@ def resolve_videos(url: str, limit: Optional[int] = None) -> list[VideoRef]:
 
     Uses yt-dlp's flat playlist extraction so playlists/channels resolve quickly
     without downloading anything. ``limit`` caps how many playlist/channel
-    entries yt-dlp fetches.
+    entries yt-dlp fetches. Each video carries the playlist id/title context it
+    was resolved from (when the URL was a playlist).
     """
+    return _resolve_videos(url, limit=limit)
+
+
+def _resolve_videos(
+    url: str,
+    limit: Optional[int] = None,
+    playlist_ids: Sequence[str] = (),
+    playlist_titles: Sequence[str] = (),
+) -> list[VideoRef]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -65,6 +89,9 @@ def resolve_videos(url: str, limit: Optional[int] = None) -> list[VideoRef]:
     if not info:
         raise RuntimeError(f"yt-dlp could not resolve URL: {url}")
 
+    current_ids = list(playlist_ids)
+    current_titles = list(playlist_titles)
+
     entries = info.get("entries")
     if entries is None:
         video_id = info.get("id")
@@ -75,8 +102,20 @@ def resolve_videos(url: str, limit: Optional[int] = None) -> list[VideoRef]:
                 video_id=str(video_id),
                 url=info.get("webpage_url") or url,
                 title=info.get("title") or "",
+                playlist_ids=current_ids,
+                playlist_titles=current_titles,
             )
         ]
+
+    # Top-level playlist URL: record its id + title for every video inside.
+    list_id = _extract_youtube_list_id(url)
+    is_playlist_path = urlparse(url).path.rstrip("/").startswith("/playlist")
+    if list_id or is_playlist_path:
+        playlist_id = list_id or str(info.get("id") or "")
+        playlist_title = str(info.get("title") or "")
+        if playlist_id and playlist_id not in current_ids:
+            current_ids.append(playlist_id)
+            current_titles.append(playlist_title)
 
     videos: list[VideoRef] = []
     seen: set[str] = set()
@@ -88,7 +127,21 @@ def resolve_videos(url: str, limit: Optional[int] = None) -> list[VideoRef]:
         if entry.get("_type") == "playlist":
             nested_url = entry.get("url") or entry.get("webpage_url")
             if nested_url:
-                for nested in resolve_videos(nested_url, limit=limit):
+                nested_ids = list(current_ids)
+                nested_titles = list(current_titles)
+                nested_playlist_id = _extract_youtube_list_id(str(nested_url)) or str(
+                    entry.get("id") or ""
+                )
+                nested_playlist_title = str(entry.get("title") or "")
+                if nested_playlist_id and nested_playlist_id not in nested_ids:
+                    nested_ids.append(nested_playlist_id)
+                    nested_titles.append(nested_playlist_title)
+                for nested in _resolve_videos(
+                    str(nested_url),
+                    limit=limit,
+                    playlist_ids=nested_ids,
+                    playlist_titles=nested_titles,
+                ):
                     if nested.video_id not in seen:
                         seen.add(nested.video_id)
                         videos.append(nested)
@@ -110,6 +163,8 @@ def resolve_videos(url: str, limit: Optional[int] = None) -> list[VideoRef]:
                 video_id=video_id,
                 url=str(video_url),
                 title=entry.get("title") or "",
+                playlist_ids=current_ids,
+                playlist_titles=current_titles,
             )
         )
 
@@ -230,7 +285,10 @@ def extract_chapters(info: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def build_video_metadata(
-    info: dict[str, Any], source_url: Optional[str] = None
+    info: dict[str, Any],
+    source_url: Optional[str] = None,
+    playlist_ids: Optional[Sequence[str]] = None,
+    playlist_titles: Optional[Sequence[str]] = None,
 ) -> dict[str, Any]:
     """Build the normalized metadata dictionary written to each video log file."""
     upload_date_raw = info.get("upload_date")
@@ -240,6 +298,16 @@ def build_video_metadata(
             f"{str(upload_date_raw)[:4]}-{str(upload_date_raw)[4:6]}-"
             f"{str(upload_date_raw)[6:]}"
         )
+
+    pids = [str(pid) for pid in (playlist_ids or []) if pid]
+    ptitles = [str(title) for title in (playlist_titles or [])]
+    info_playlist_id = info.get("playlist_id")
+    if info_playlist_id and str(info_playlist_id) not in pids:
+        pids.append(str(info_playlist_id))
+        ptitles.append(str(info.get("playlist_title") or ""))
+    while len(ptitles) < len(pids):
+        ptitles.append("")
+    ptitles = ptitles[: len(pids)]
 
     duration = info.get("duration")
     return {
@@ -258,4 +326,6 @@ def build_video_metadata(
         "description": info.get("description") or "",
         "chapters": extract_chapters(info),
         "source_url": source_url,
+        "playlist_ids": pids,
+        "playlist_titles": ptitles,
     }

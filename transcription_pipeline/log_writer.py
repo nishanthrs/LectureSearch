@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -47,6 +48,14 @@ def _value(value: Any) -> str:
     return str(value)
 
 
+def _value_list(values: Any) -> str:
+    if not values:
+        return "(none)"
+    if isinstance(values, (list, tuple)):
+        return json.dumps([str(value) for value in values], ensure_ascii=False)
+    return str(values)
+
+
 def _render_metadata(metadata: dict[str, Any]) -> list[str]:
     lines = ["[VIDEO METADATA]"]
     lines.append(f"video_id: {_value(metadata.get('video_id'))}")
@@ -68,6 +77,8 @@ def _render_metadata(metadata: dict[str, Any]) -> list[str]:
     lines.append(f"like_count: {_value(metadata.get('like_count'))}")
     lines.append(f"comment_count: {_value(metadata.get('comment_count'))}")
     lines.append(f"source_url: {_value(metadata.get('source_url'))}")
+    lines.append(f"playlist_ids: {_value_list(metadata.get('playlist_ids'))}")
+    lines.append(f"playlist_titles: {_value_list(metadata.get('playlist_titles'))}")
 
     description = (metadata.get("description") or "").strip()
     if description:
