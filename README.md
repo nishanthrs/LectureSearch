@@ -30,15 +30,24 @@ Website to help you find spoken words in the exact timestamp of video lectures a
 ## TODO
 
 - [ ] **P0**: Scale up the transcription and embedding pipelines with GPU workers in K8s and web scraping pipelines with CPU workers in K8s
-- [ ] **P0**: Add more data sources to index (podcast transcription/scraping, web page scraping, epub files)
+- [ ] **P0**: Add more data sources to index
+  - [ ] Podcast transcription/scraping
+  - [ ] Web page scraping
+  - [ ] epub files
+- [ ] **P0**: Add embedding workers and index in Typesense to support semantic retrieval
 - [ ] **P0**: More robust search ranking:
   - Run 3 searches in parallel:
     - Keyword/fuzzy search
     - BM25 retrieval
-    - Embedding retrieval via cosine similarity
-  - Merge results and find common
+    - Embedding retrieval via cosine similarity (chunks are 256 tokens long; 1K-1.2K characters)
+  - Merge results and remove common results (find duplicates via content hash or metadata)
   - Rerank everything and compute a final score via a value model (e.g. `0.6*reranker + 0.4*original_score`)
-  - LLM can use this when answering questions
+    - Run through a fine-tuned version of [bge-reranker](https://huggingface.co/BAAI/bge-reranker-v2-m3)
+    - Finetune process:
+      - [Online] Sample real queries and results
+      - [Offline] Generate synthetic data and ranked results
+      - Have LLM grade how relevant each result is
+      - Finetune the model with good results (top ranked results from query) and bad results (random results) via [this recipe](https://huggingface.co/BAAI/bge-reranker-v2-m3#fine-tune)
   - *OPTIONAL: we can also feed this data into a LLM to then develop a fully-fledged Q&A tool to answer full questions instead of just providing sources.*
 - [ ] **P1**: Add profiling and logging of performance stats to observability tools (Prometheus)
 - [ ] **P1**: Deploy the transcription pipeline as an Airflow pipeline
