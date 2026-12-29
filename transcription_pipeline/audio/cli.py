@@ -31,7 +31,7 @@ from .transcribers import (
     transcribe_local,
     transcribe_openrouter,
 )
-from .youtube import VideoRef, build_video_metadata, download_video_audio, resolve_videos
+from ..youtube import VideoRef, build_video_metadata, download_video_audio, resolve_videos
 
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parent / "logs"
 

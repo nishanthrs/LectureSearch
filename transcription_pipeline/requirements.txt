@@ -9,4 +9,7 @@ yt_dlp
 modal
 mlx-whisper
 requests
+beautifulsoup4
+trafilatura
+
 

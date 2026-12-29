@@ -1,9 +1,15 @@
 import type {
+  BothSearchResponse,
+  ContentSearchResult,
   GroupedHit,
   RawHit,
   SearchResponse,
+  SearchSource,
   SegmentDocument,
   VideoResult,
+  WebpageHit,
+  WebpageResult,
+  WebpageSearchResponse,
 } from "./types";
 
 const API_BASE = (
@@ -12,10 +18,10 @@ const API_BASE = (
 
 const SEARCH_PAGE_SIZE = 100;
 
-async function fetchSearch(
+async function fetchSearch<T = SearchResponse>(
   params: Record<string, string>,
   signal?: AbortSignal,
-): Promise<SearchResponse> {
+): Promise<T> {
   const qs = new URLSearchParams(params);
   let response: Response;
   try {
@@ -34,9 +40,10 @@ async function fetchSearch(
     );
   }
 
-  let payload: SearchResponse | null = null;
+  type ErrorableResponse = T & { message?: string; error?: string };
+  let payload: ErrorableResponse | null = null;
   try {
-    payload = (await response.json()) as SearchResponse;
+    payload = (await response.json()) as ErrorableResponse;
   } catch {
     // Non-JSON error body; handled below.
   }
@@ -44,7 +51,7 @@ async function fetchSearch(
   if (!response.ok) {
     const message =
       payload?.message ??
-      (payload as SearchResponse & { error?: string })?.error ??
+      payload?.error ??
       `Search backend returned HTTP ${response.status}`;
     throw new Error(message);
   }
@@ -118,6 +125,7 @@ export async function searchVideos(
   const data = await fetchSearch(
     {
       q: query,
+      type: "videos",
       group_by_video: "true",
       group_limit: "5",
       per_page: "12",
@@ -126,11 +134,142 @@ export async function searchVideos(
     },
     signal,
   );
+
   const groups = data.grouped_hits ?? [];
   const results = groups
     .map(mapGroupToResult)
     .filter((item): item is VideoResult => item !== null);
   return { results, searchTimeMs: data.search_time_ms ?? null };
+}
+
+function buildPassageUrl(doc: {
+  passage_url?: string;
+  url?: string;
+  canonical_url?: string;
+  text_fragment?: string;
+  anchor?: string;
+}): string {
+  if (doc.passage_url) {
+    return doc.passage_url;
+  }
+  const base = doc.url ?? doc.canonical_url ?? "";
+  if (doc.text_fragment) {
+    return `${base}#${doc.text_fragment}`;
+  }
+  if (doc.anchor) {
+    return `${base}#${encodeURIComponent(doc.anchor)}`;
+  }
+  return base;
+}
+
+function mapWebpageHit(hit: WebpageHit): WebpageResult {
+  const doc = hit.document;
+  const fromHighlights = hit.highlights?.find((item) => item.field === "content");
+  const highlight =
+    fromHighlights?.value ??
+    fromHighlights?.snippet ??
+    hit.highlights?.[0]?.value ??
+    hit.highlights?.[0]?.snippet ??
+    hit.highlight?.content ??
+    doc.content;
+  return {
+    id: doc.id,
+    pageId: doc.page_id,
+    passageIndex: doc.passage_index,
+    content: doc.content,
+    highlight,
+    heading: doc.heading,
+    anchor: doc.anchor,
+    passageUrl: buildPassageUrl(doc),
+    title: doc.title || "Untitled page",
+    url: doc.url || doc.canonical_url || "",
+    domain: doc.domain || "unknown",
+    siteName: doc.site_name,
+    author: doc.author,
+    publishedTs: doc.published_ts,
+    language: doc.language,
+    wordCount: doc.word_count,
+  };
+}
+
+export async function searchWebpages(
+  query: string,
+  signal?: AbortSignal,
+): Promise<{
+  results: WebpageResult[];
+  searchTimeMs: number | null;
+  found: number;
+}> {
+  const data = await fetchSearch<WebpageSearchResponse>(
+    {
+      q: query,
+      type: "webpages",
+      per_page: "12",
+      page: "1",
+    },
+    signal,
+  );
+  const results = (data.hits ?? [])
+    .map(mapWebpageHit)
+    .filter((item) => Boolean(item.id));
+  return {
+    results,
+    searchTimeMs: data.search_time_ms ?? null,
+    found: data.found ?? results.length,
+  };
+}
+
+export async function searchContent(
+  query: string,
+  source: SearchSource,
+  signal?: AbortSignal,
+): Promise<ContentSearchResult> {
+  if (source === "videos") {
+    const { results, searchTimeMs } = await searchVideos(query, signal);
+    return { videos: results, webpages: [], searchTimeMs };
+  }
+  if (source === "webpages") {
+    const { results, searchTimeMs, found } = await searchWebpages(query, signal);
+    return {
+      videos: [],
+      webpages: results,
+      searchTimeMs,
+      webpageFound: found,
+    };
+  }
+
+  const data = await fetchSearch<BothSearchResponse>(
+    {
+      q: query,
+      type: "both",
+      group_by_video: "true",
+      group_limit: "5",
+      per_page: "12",
+      page: "1",
+      sort_by: "relevance",
+    },
+    signal,
+  );
+
+  const videoResponse = data.videos;
+  const webpageResponse = data.webpages;
+  const videos = (videoResponse?.grouped_hits ?? [])
+    .map(mapGroupToResult)
+    .filter((item): item is VideoResult => item !== null);
+  const webpages = (webpageResponse?.hits ?? [])
+    .map(mapWebpageHit)
+    .filter((item) => Boolean(item.id));
+  const times = [
+    videoResponse?.search_time_ms,
+    webpageResponse?.search_time_ms,
+  ].filter((value): value is number => typeof value === "number");
+
+  return {
+    videos,
+    webpages,
+    searchTimeMs: times.length ? Math.max(...times) : null,
+    webpageFound: webpageResponse?.found ?? webpages.length,
+  };
 }
 
 const transcriptCache = new Map<string, SegmentDocument[]>();

@@ -9,8 +9,10 @@ transcription_pipeline/*.wav
 transcription_pipeline/*.info.json
 transcription_pipeline/*.log
 transcription_pipeline/.venv/
-transcription_pipeline/logs/
 transcription_pipeline/.typesense/
+transcription_pipeline/logs/
+transcription_pipeline/audio/logs/
+transcription_pipeline/webpages/logs/
 __pycache__/
 backend/build/
 

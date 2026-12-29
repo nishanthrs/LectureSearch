@@ -40,7 +40,8 @@ The key is only sent server-side to Typesense, never to clients.
 | `TYPESENSE_PORT` | `8108` | Typesense port |
 | `TYPESENSE_PROTOCOL` | `http` | `https` enables TLS |
 | `TYPESENSE_API_KEY` / `TYPESENSE_API_KEY_FILE` | local key file | Typesense API key |
-| `TYPESENSE_COLLECTION` | `transcript_segments` | Search collection |
+| `TYPESENSE_COLLECTION` | `transcript_segments` | Video transcript search collection |
+| `TYPESENSE_WEBPAGE_COLLECTION` | `webpage_passages` | Webpage passage search collection |
 | `TYPESENSE_POOL_SIZE` | `32` | Async HTTP client pool size |
 | `MAX_INFLIGHT_TYPESENSE` | pool size (`32`) | Max concurrent Typesense calls; excess → 429 |
 | `TYPESENSE_TIMEOUT_SECONDS` | `2.0` | Per-request upstream timeout; timeout → 504 |
@@ -54,8 +55,9 @@ All parameters are optional; no `q` means browse with `q=*`.
 
 | Query param | Maps to Typesense | Notes |
 |---|---|---|
+| `type` (alias `search_type`) | selects collection(s) | `videos` (default), `webpages`, or `both` |
 | `q` | `q` | Keyword query (max 1000 chars; default `*`) |
-| `video_id` | `video_id:=...` | Filter to a single video (used to fetch full transcripts) |
+| `video_id` | `video_id:=...` | Filter to a single video (videos) |
 | `channel` | `filter_by=channel:=`...`` | Channel name filter |
 | `channel_id` | `channel_id:=...` | Channel id filter |
 | `playlist_title` (alias `playlist`) | `playlist_titles:=...` | Playlist name filter |
@@ -67,7 +69,17 @@ All parameters are optional; no `q` means browse with `q=*`.
 | `per_page` | `per_page` | 1–100, default 20 |
 | `group_by_video` | `group_by=video_id` | `true`/`false`, default false |
 | `group_limit` | `group_limit` | 1–50, default 3 (used with group_by_video) |
-| `sort_by` | `sort_by` | `relevance` (default) or `segment_index` (ascending transcript order) |
+| `sort_by` | `sort_by` | `relevance` (default) or `segment_index` (ascending transcript order, videos only) |
+| `domain` | `domain:=...` | Webpage domain filter (e.g. `blog.janestreet.com`) |
+| `author` | `author:=...` | Webpage author filter |
+| `site_name` | `site_name:=...` | Webpage site name filter |
+| `extractor` | `extractor:=...` | Webpage extractor filter (`GenericExtractor`, `JaneStreetBlogExtractor`, `UberBlogExtractor`) |
+| `page_id` | `page_id:=...` | Filter webpage passages to a single page |
+
+Response shape:
+- `type=videos` or `type=webpages` returns the raw Typesense search response for that collection.
+- `type=both` runs both Typesense searches concurrently (`drogon::when_all` on two coroutines) and returns `{"videos": <typesense response>, "webpages": <typesense response>}`.
+- Webpage passage hits include `passage_url` (appends `#:~:text=...` or `#anchor` to the page URL so clicking scrolls to the exact matched text), plus `anchor`, `text_fragment`, `char_start`, `char_end`, `heading`, `domain`, `title`, `author`, etc.
 
 Fixed query settings: `query_by=content`, `sort_by=_text_match:desc,view_count:desc`, `prefix=true`, `text_match_type=max_score`, `highlight_full_fields=content` (`<mark>...</mark>` tags). The Typesense JSON response (hits/grouped_hits/found/highlights, etc.) is returned as-is with the upstream status code.
 
@@ -98,6 +110,19 @@ curl -sG "http://127.0.0.1:8080/search" \
   --data-urlencode "sort_by=segment_index" \
   --data-urlencode "per_page=100" \
   --data-urlencode "page=1"
+
+# Search web page passages
+curl -sG "http://127.0.0.1:8080/search" \
+  --data-urlencode "q=microservice architecture" \
+  --data-urlencode "type=webpages" \
+  --data-urlencode "domain=martinfowler.com"
+
+# Search videos + webpages in parallel
+curl -sG "http://127.0.0.1:8080/search" \
+  --data-urlencode "q=microservices" \
+  --data-urlencode "type=both" \
+  --data-urlencode "group_by_video=true" \
+  --data-urlencode "group_limit=3"
 ```
 
 Errors are JSON `{"error": "..."}`:

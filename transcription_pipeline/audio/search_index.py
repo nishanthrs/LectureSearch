@@ -28,7 +28,7 @@ DEFAULT_LOGS_DIR = Path(__file__).resolve().parent / "logs"
 DEFAULT_TYPESENSE_HOST = "127.0.0.1"
 DEFAULT_TYPESENSE_PORT = 8108
 DEFAULT_TYPESENSE_PROTOCOL = "http"
-LOCAL_TYPESENSE_DIR = Path(__file__).resolve().parent / ".typesense"
+LOCAL_TYPESENSE_DIR = Path(__file__).resolve().parent.parent / ".typesense"
 LOCAL_TYPESENSE_API_KEY_FILE = LOCAL_TYPESENSE_DIR / "api-key"
 
 VIDEOS_COLLECTION = "videos"

@@ -8,14 +8,21 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { searchVideos } from "@/lib/api";
-import type { PlayerState, SegmentDocument, VideoResult } from "@/lib/types";
+import { searchContent } from "@/lib/api";
+import type {
+  PlayerState,
+  SearchSource,
+  SegmentDocument,
+  VideoResult,
+  WebpageResult,
+} from "@/lib/types";
 import { CloseIcon, SearchIcon, WaveIcon } from "./Icons";
 import { ResultCard } from "./ResultCard";
 import {
   TranscriptPanel,
   type TranscriptPanelTarget,
 } from "./TranscriptPanel";
+import { WebpageResultCard } from "./WebpageResultCard";
 
 const SUGGESTIONS = [
   "peak finding",
@@ -23,6 +30,16 @@ const SUGGESTIONS = [
   "microservices",
   "data warehouse",
 ];
+
+const SOURCE_OPTIONS: ReadonlyArray<{ value: SearchSource; label: string }> = [
+  { value: "both", label: "Both" },
+  { value: "videos", label: "Videos" },
+  { value: "webpages", label: "Webpages" },
+];
+
+function isSearchSource(value: string | null): value is SearchSource {
+  return value === "videos" || value === "webpages" || value === "both";
+}
 
 function initialPlayerFor(result: VideoResult): PlayerState {
   const first = result.matches[0];
@@ -32,6 +49,28 @@ function initialPlayerFor(result: VideoResult): PlayerState {
     nonce: 0,
     activeSegmentId: first?.document.id ?? null,
   };
+}
+
+function updateLocationUrl(query: string | null, source: SearchSource) {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const url = new URL(window.location.href);
+  if (query && query.trim()) {
+    url.searchParams.set("q", query.trim());
+  } else {
+    url.searchParams.delete("q");
+  }
+  if (source === "both") {
+    url.searchParams.delete("type");
+  } else {
+    url.searchParams.set("type", source);
+  }
+  window.history.replaceState(
+    null,
+    "",
+    `${url.pathname}${url.search}${url.hash}`,
+  );
 }
 
 function SearchSkeleton() {
@@ -55,105 +94,114 @@ function SearchSkeleton() {
 export function SearchExperience() {
   const [query, setQuery] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
-  const [results, setResults] = useState<VideoResult[]>([]);
+  const [searchType, setSearchType] = useState<SearchSource>("both");
+  const [videos, setVideos] = useState<VideoResult[]>([]);
+  const [webpages, setWebpages] = useState<WebpageResult[]>([]);
   const [players, setPlayers] = useState<Record<string, PlayerState>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchTimeMs, setSearchTimeMs] = useState<number | null>(null);
+  const [webpageFound, setWebpageFound] = useState<number | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
   const [panel, setPanel] = useState<TranscriptPanelTarget | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const searchTypeRef = useRef<SearchSource>("both");
 
-  const runSearch = useCallback(async (rawQuery: string, updateUrl = true) => {
-    const q = rawQuery.trim();
-    if (!q) {
-      return;
-    }
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setLoading(true);
-    setError(null);
-    setResults([]);
-    setPlayers({});
-    setSearchTimeMs(null);
-    setActiveQuery(q);
-    setHasSearched(true);
-    setPanel(null);
-
-    if (updateUrl && typeof window !== "undefined") {
-      const url = new URL(window.location.href);
-      url.searchParams.set("q", q);
-      window.history.replaceState(
-        null,
-        "",
-        `${url.pathname}${url.search}${url.hash}`,
-      );
-    }
-
-    try {
-      const { results: nextResults, searchTimeMs: ms } =
-        await searchVideos(q, controller.signal);
-      if (controller.signal.aborted) {
+  const runSearch = useCallback(
+    async (
+      rawQuery: string,
+      updateUrl = true,
+      sourceOverride?: SearchSource,
+    ) => {
+      const q = rawQuery.trim();
+      if (!q) {
         return;
       }
-      const nextPlayers: Record<string, PlayerState> = {};
-      for (const result of nextResults) {
-        nextPlayers[result.videoId] = initialPlayerFor(result);
+      const source = sourceOverride ?? searchTypeRef.current;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setLoading(true);
+      setError(null);
+      setVideos([]);
+      setWebpages([]);
+      setPlayers({});
+      setSearchTimeMs(null);
+      setWebpageFound(null);
+      setActiveQuery(q);
+      setHasSearched(true);
+      setPanel(null);
+
+      if (updateUrl) {
+        updateLocationUrl(q, source);
       }
-      setResults(nextResults);
-      setPlayers(nextPlayers);
-      setSearchTimeMs(ms);
-    } catch (err: unknown) {
-      if (controller.signal.aborted) {
-        return;
+
+      try {
+        const result = await searchContent(q, source, controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        const nextPlayers: Record<string, PlayerState> = {};
+        for (const video of result.videos) {
+          nextPlayers[video.videoId] = initialPlayerFor(video);
+        }
+        setVideos(result.videos);
+        setWebpages(result.webpages);
+        setPlayers(nextPlayers);
+        setSearchTimeMs(result.searchTimeMs);
+        setWebpageFound(result.webpageFound ?? null);
+      } catch (err: unknown) {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if ((err as Error).name === "AbortError") {
+          return;
+        }
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Something went wrong while searching.",
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
-      if ((err as Error).name === "AbortError") {
-        return;
-      }
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Something went wrong while searching.",
-      );
-    } finally {
-      if (!controller.signal.aborted) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const clearSearch = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
     setQuery("");
     setActiveQuery("");
-    setResults([]);
+    setVideos([]);
+    setWebpages([]);
     setPlayers({});
     setSearchTimeMs(null);
+    setWebpageFound(null);
     setError(null);
     setLoading(false);
     setHasSearched(false);
     setPanel(null);
-    if (typeof window !== "undefined") {
-      const url = new URL(window.location.href);
-      url.searchParams.delete("q");
-      window.history.replaceState(
-        null,
-        "",
-        `${url.pathname}${url.search}${url.hash}`,
-      );
-    }
+    updateLocationUrl(null, searchTypeRef.current);
   }, []);
 
-  // Load ?q=... on first visit (shareable search URLs).
+  // Load ?q=...&type=... on first visit (shareable search URLs).
   useEffect(() => {
-    const initialQuery =
-      new URLSearchParams(window.location.search).get("q")?.trim() ?? "";
+    const params = new URLSearchParams(window.location.search);
+    const initialQuery = params.get("q")?.trim() ?? "";
+    const rawType = params.get("type");
+    const initialType: SearchSource = isSearchSource(rawType)
+      ? rawType
+      : "both";
+    setSearchType(initialType);
+    searchTypeRef.current = initialType;
     if (initialQuery) {
       setQuery(initialQuery);
-      void runSearch(initialQuery, false);
+      void runSearch(initialQuery, false, initialType);
     }
     return () => abortRef.current?.abort();
   }, [runSearch]);
@@ -184,6 +232,19 @@ export function SearchExperience() {
     const trimmed = query.trim();
     if (trimmed) {
       void runSearch(trimmed);
+    }
+  };
+
+  const handleSourceChange = (next: SearchSource) => {
+    if (next === searchType) {
+      return;
+    }
+    setSearchType(next);
+    searchTypeRef.current = next;
+    if (activeQuery && hasSearched) {
+      void runSearch(activeQuery, true, next);
+    } else {
+      updateLocationUrl(query || null, next);
     }
   };
 
@@ -235,12 +296,42 @@ export function SearchExperience() {
     [panel, playAt],
   );
 
-  const totalMatches = useMemo(
-    () => results.reduce((sum, result) => sum + result.matchCount, 0),
-    [results],
+  const totalVideoMatches = useMemo(
+    () => videos.reduce((sum, result) => sum + result.matchCount, 0),
+    [videos],
   );
+  const webpagePageCount = useMemo(
+    () => new Set(webpages.map((result) => result.pageId)).size,
+    [webpages],
+  );
+  const totalWebpageMatches = webpageFound ?? webpages.length;
+  const hasAnyResults = videos.length > 0 || webpages.length > 0;
   const activeSegmentId =
     panel !== null ? (players[panel.videoId]?.activeSegmentId ?? null) : null;
+
+  let resultsSummary = `No matches for “${activeQuery}”`;
+  if (loading) {
+    resultsSummary = `Searching for “${activeQuery}”...`;
+  } else if (hasAnyResults) {
+    const parts: string[] = [];
+    if (searchType !== "webpages" && videos.length > 0) {
+      parts.push(
+        `${totalVideoMatches.toLocaleString()} ${
+          totalVideoMatches === 1 ? "match" : "matches"
+        } across ${videos.length} ${videos.length === 1 ? "video" : "videos"}`,
+      );
+    }
+    if (searchType !== "videos" && webpages.length > 0) {
+      parts.push(
+        `${totalWebpageMatches.toLocaleString()} webpage ${
+          totalWebpageMatches === 1 ? "passage" : "passages"
+        } across ${webpagePageCount} ${
+          webpagePageCount === 1 ? "page" : "pages"
+        }`,
+      );
+    }
+    resultsSummary = parts.join(" · ");
+  }
 
   return (
     <div className="app-shell">
@@ -254,7 +345,6 @@ export function SearchExperience() {
             <span className="brand-tag">spoken-word search</span>
           </span>
         </a>
-        <span className="header-chip">Transcripts · Timestamps · Video</span>
       </header>
 
       <main>
@@ -263,12 +353,12 @@ export function SearchExperience() {
           aria-label="Search"
         >
           <div className="hero-inner">
-            <p className="eyebrow">Search the spoken word</p>
+            <p className="eyebrow">Search lectures &amp; articles</p>
             <h1>Find the exact moment it was said.</h1>
             {!hasSearched && (
               <p className="hero-subtitle">
-                Search across lecture transcripts by keyword, then jump
-                straight to that timestamp in the video.
+                Search across lecture transcripts and technical articles by
+                keyword, then jump straight to that timestamp or passage.
               </p>
             )}
 
@@ -279,8 +369,8 @@ export function SearchExperience() {
                 className="search-input"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search transcripts... e.g. “peak finding”"
-                aria-label="Search lecture transcripts"
+                placeholder="Search transcripts and articles... e.g. “peak finding”"
+                aria-label="Search lecture transcripts and technical articles"
                 autoComplete="off"
                 spellCheck={false}
                 enterKeyHint="search"
@@ -300,6 +390,25 @@ export function SearchExperience() {
               </button>
             </form>
 
+            <div className="source-selector" role="group" aria-label="Search source">
+              <span className="source-selector-label">Search in</span>
+              <div className="source-options">
+                {SOURCE_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={`source-option${
+                      searchType === option.value ? " is-active" : ""
+                    }`}
+                    aria-pressed={searchType === option.value}
+                    onClick={() => handleSourceChange(option.value)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {!hasSearched && (
               <div className="suggestions" aria-label="Suggested searches">
                 <span className="suggestions-label">Try</span>
@@ -318,53 +427,14 @@ export function SearchExperience() {
           </div>
         </section>
 
-        {!hasSearched && !error && (
-          <section className="landing-details" aria-label="How it works">
-            <div className="detail-card">
-              <span className="detail-index">01</span>
-              <h3>Search every spoken word</h3>
-              <p>
-                Full-text keyword search over lecture transcripts, ranked by
-                relevance and matching highlights.
-              </p>
-            </div>
-            <div className="detail-card">
-              <span className="detail-index">02</span>
-              <h3>Jump to the moment</h3>
-              <p>
-                Every matching segment carries its timestamp, so the embedded
-                player can start right where the words were said.
-              </p>
-            </div>
-            <div className="detail-card">
-              <span className="detail-index">03</span>
-              <h3>Read the full transcript</h3>
-              <p>
-                Open the transcript panel for any result and click timestamps
-                to move through the video.
-              </p>
-            </div>
-          </section>
-        )}
-
         {hasSearched && (
           <section className="results-section" aria-live="polite">
             <div className="results-head">
               <div>
                 <p className="eyebrow">Search results</p>
-                <h2 className="results-title">
-                  {loading
-                    ? `Searching for “${activeQuery}”...`
-                    : results.length > 0
-                      ? `${totalMatches.toLocaleString()} ${
-                          totalMatches === 1 ? "match" : "matches"
-                        } across ${results.length} ${
-                          results.length === 1 ? "video" : "videos"
-                        }`
-                      : `No matches for “${activeQuery}”`}
-                </h2>
+                <h2 className="results-title">{resultsSummary}</h2>
               </div>
-              {!loading && !error && results.length > 0 && (
+              {!loading && !error && hasAnyResults && (
                 <div className="results-tools">
                   {searchTimeMs !== null && (
                     <span className="perf-chip">
@@ -391,7 +461,9 @@ export function SearchExperience() {
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={() => void runSearch(activeQuery)}
+                  onClick={() =>
+                    void runSearch(activeQuery, true, searchTypeRef.current)
+                  }
                 >
                   Retry
                 </button>
@@ -400,7 +472,7 @@ export function SearchExperience() {
 
             {loading && !error && <SearchSkeleton />}
 
-            {!loading && !error && results.length === 0 && (
+            {!loading && !error && !hasAnyResults && (
               <div className="empty-state">
                 <div className="empty-glyph" aria-hidden="true">
                   <SearchIcon />
@@ -425,29 +497,57 @@ export function SearchExperience() {
               </div>
             )}
 
-            {!loading && !error && results.length > 0 && (
-              <div className="results-list">
-                {results.map((result) => (
-                  <ResultCard
-                    key={result.videoId}
-                    result={result}
-                    player={
-                      players[result.videoId] ?? initialPlayerFor(result)
-                    }
-                    onPlayAt={playAt}
-                    onOpenTranscript={openTranscript}
-                  />
-                ))}
+            {!loading && !error && hasAnyResults && (
+              <div className="results-groups">
+                {searchType !== "webpages" && videos.length > 0 && (
+                  <div className="results-group">
+                    {searchType === "both" && (
+                      <div className="group-header">
+                        <span className="eyebrow">From videos</span>
+                        <span className="count-pill">
+                          {videos.length} {videos.length === 1 ? "video" : "videos"}
+                        </span>
+                      </div>
+                    )}
+                    <div className="results-list">
+                      {videos.map((result) => (
+                        <ResultCard
+                          key={result.videoId}
+                          result={result}
+                          player={
+                            players[result.videoId] ?? initialPlayerFor(result)
+                          }
+                          onPlayAt={playAt}
+                          onOpenTranscript={openTranscript}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {searchType !== "videos" && webpages.length > 0 && (
+                  <div className="results-group">
+                    {searchType === "both" && (
+                      <div className="group-header">
+                        <span className="eyebrow">From the web</span>
+                        <span className="count-pill">
+                          {webpages.length}{" "}
+                          {webpages.length === 1 ? "passage" : "passages"}
+                        </span>
+                      </div>
+                    )}
+                    <div className="results-list webpage-results-list">
+                      {webpages.map((result) => (
+                        <WebpageResultCard key={result.id} result={result} />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </section>
         )}
       </main>
-
-      <footer className="site-footer">
-        <span>LectureSearch</span>
-        <span>Find it. Click it. Watch it.</span>
-      </footer>
 
       <TranscriptPanel
         panel={panel}

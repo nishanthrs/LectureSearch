@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -39,6 +40,7 @@ struct Config {
     bool typesense_ssl = false;
     std::string typesense_api_key;
     std::string typesense_collection = "transcript_segments";
+    std::string typesense_webpage_collection = "webpage_passages";
 
     size_t typesense_pool_size = 32;
     size_t max_inflight = 32;
@@ -200,6 +202,10 @@ Config load_config()
     {
         cfg.typesense_collection = *v;
     }
+    if (auto v = env_string("TYPESENSE_WEBPAGE_COLLECTION"))
+    {
+        cfg.typesense_webpage_collection = *v;
+    }
     cfg.typesense_pool_size =
         env_number<size_t>("TYPESENSE_POOL_SIZE", 32, 1, 1024);
     cfg.max_inflight = env_number<size_t>(
@@ -343,15 +349,81 @@ HttpClientPtr pick_client(ServerState &state)
 
 struct InflightGuard {
     std::atomic<size_t> &counter;
+    size_t amount;
     ~InflightGuard()
     {
         /* Call backpressure counter decrement in destructor since there are
         multiple spots where response can complete (i.e. exception handlers)
         Putting this in destructor ensures that it'll always decrement when
         handler function returns */
-        counter.fetch_sub(1, std::memory_order_relaxed);
+        counter.fetch_sub(amount, std::memory_order_relaxed);
     }
 };
+
+struct SearchOutcome {
+    HttpResponsePtr response;
+    int error_status = 0;
+    std::string error_message;
+};
+
+Task<SearchOutcome> fetchTypesense(HttpClientPtr client,
+                                   HttpRequestPtr request,
+                                   double timeout)
+{
+    try
+    {
+        auto response =
+            co_await client->sendRequestCoro(std::move(request), timeout);
+        if (!response)
+        {
+            co_return SearchOutcome{nullptr, 502, "empty response from Typesense"};
+        }
+        co_return SearchOutcome{std::move(response), 0, {}};
+    }
+    catch (const HttpException &ex)
+    {
+        if (ex.code() == ReqResult::Timeout)
+        {
+            co_return SearchOutcome{nullptr, 504, "Typesense request timed out"};
+        }
+        co_return SearchOutcome{
+            nullptr, 502, std::string("Typesense request failed: ") + ex.what()};
+    }
+    catch (const std::exception &ex)
+    {
+        co_return SearchOutcome{
+            nullptr, 502, std::string("Typesense request failed: ") + ex.what()};
+    }
+}
+
+HttpRequestPtr newTypesenseSearchRequest(const Config &config,
+                                         const std::string &collection)
+{
+    auto request = HttpRequest::newHttpRequest();
+    request->setMethod(Get);
+    request->setPath("/collections/" + collection + "/documents/search");
+    request->addHeader("X-TYPESENSE-API-KEY", config.typesense_api_key);
+    request->setQueryParameter("prefix", "true");
+    request->setQueryParameter("text_match_type", "max_score");
+    request->setQueryParameter("highlight_full_fields", "content");
+    request->setQueryParameter("highlight_start_tag", "<mark>");
+    request->setQueryParameter("highlight_end_tag", "</mark>");
+    return request;
+}
+
+std::string joinFilters(const std::vector<std::string> &filters)
+{
+    std::string result;
+    for (size_t i = 0; i < filters.size(); ++i)
+    {
+        if (i > 0)
+        {
+            result += " && ";
+        }
+        result += filters[i];
+    }
+    return result;
+}
 
 // Coroutine request handler: runs on a Drogon IO event-loop thread. It yields
 // at co_await while Typesense is queried, allowing the loop thread to serve
@@ -374,7 +446,7 @@ Task<> searchHandler(HttpRequestPtr req,
         co_return;
     }
 
-    // ---- Parse & validate query parameters into Typesense query params ----
+    // ---- Parse & validate common query parameters ----
     std::string q = get_param(req, "q").value_or("*");
     if (q.empty())
     {
@@ -405,10 +477,31 @@ Task<> searchHandler(HttpRequestPtr req,
         }
     }
 
-    std::vector<std::string> filters;
-    auto add_equality_filter = [&](std::string_view field,
-                                   std::string_view param_name,
-                                   std::optional<std::string> alias = std::nullopt) {
+    std::string type = get_param_alias(req, "type", "search_type").value_or("videos");
+    if (type != "videos" && type != "webpages" && type != "both")
+    {
+        callback(json_error(400, "type must be 'videos', 'webpages', or 'both'"));
+        co_return;
+    }
+    const bool want_videos = (type == "videos" || type == "both");
+    const bool want_webpages = (type == "webpages" || type == "both");
+
+    std::string sort_by_param = get_param(req, "sort_by").value_or("relevance");
+    if (sort_by_param != "relevance" && sort_by_param != "segment_index")
+    {
+        callback(json_error(400, "sort_by must be 'relevance' or 'segment_index'"));
+        co_return;
+    }
+    if (want_webpages && sort_by_param == "segment_index")
+    {
+        callback(json_error(400, "sort_by=segment_index is only supported for type=videos"));
+        co_return;
+    }
+
+    auto add_filter = [&](std::vector<std::string> &filters,
+                          std::string_view field,
+                          std::string_view param_name,
+                          std::optional<std::string_view> alias = std::nullopt) {
         std::optional<std::string> value;
         if (alias)
         {
@@ -423,145 +516,186 @@ Task<> searchHandler(HttpRequestPtr req,
             filters.push_back(std::string(field) + ":=" + filter_value(*value));
         }
     };
+    auto language_value = get_param(req, "language");
 
-    add_equality_filter("video_id", "video_id");
-    add_equality_filter("channel", "channel");
-    add_equality_filter("channel_id", "channel_id");
-    add_equality_filter("playlist_titles", "playlist_title", "playlist");
-    add_equality_filter("playlist_ids", "playlist_id");
-    add_equality_filter("language", "language");
-    add_equality_filter("transcript_source", "transcript_source", "source");
-
-    if (auto raw = get_param(req, "min_view_count"))
+    // ---- Build video (transcript_segments) request ----
+    HttpRequestPtr video_request;
+    if (want_videos)
     {
-        size_t min_views = 0;
-        if (!parse_unsigned(*raw, min_views))
+        video_request = newTypesenseSearchRequest(
+            state->config, state->config.typesense_collection);
+        video_request->setQueryParameter("q", q);
+        video_request->setQueryParameter("query_by", "content");
+        video_request->setQueryParameter("per_page", std::to_string(per_page));
+        video_request->setQueryParameter("page", std::to_string(page));
+        video_request->setQueryParameter(
+            "sort_by",
+            sort_by_param == "relevance"
+                ? "_text_match:desc,view_count:desc"
+                : "segment_index:asc");
+
+        std::vector<std::string> filters;
+        add_filter(filters, "video_id", "video_id");
+        add_filter(filters, "channel", "channel");
+        add_filter(filters, "channel_id", "channel_id");
+        add_filter(filters, "playlist_titles", "playlist_title", "playlist");
+        add_filter(filters, "playlist_ids", "playlist_id");
+        add_filter(filters, "transcript_source", "transcript_source", "source");
+        if (language_value)
         {
-            callback(json_error(400, "min_view_count must be a non-negative integer"));
-            co_return;
+            filters.push_back("language:=" + filter_value(*language_value));
         }
-        filters.push_back("view_count:>" + std::to_string(min_views));
-    }
-
-    bool group_by_video = false;
-    if (auto raw = get_param(req, "group_by_video"))
-    {
-        if (!parse_bool(*raw, group_by_video))
+        if (auto raw = get_param(req, "min_view_count"))
         {
-            callback(json_error(400, "group_by_video must be true or false"));
-            co_return;
-        }
-    }
-    size_t group_limit = 3;
-    if (auto raw = get_param(req, "group_limit"))
-    {
-        if (!parse_unsigned(*raw, group_limit) || group_limit < 1 || group_limit > 50)
-        {
-            callback(json_error(400, "group_limit must be an integer between 1 and 50"));
-            co_return;
-        }
-    }
-
-    std::string sort_by_param = get_param(req, "sort_by").value_or("relevance");
-    std::string typesense_sort_by;
-    if (sort_by_param == "relevance")
-    {
-        typesense_sort_by = "_text_match:desc,view_count:desc";
-    }
-    else if (sort_by_param == "segment_index")
-    {
-        typesense_sort_by = "segment_index:asc";
-    }
-    else
-    {
-        callback(json_error(400, "sort_by must be 'relevance' or 'segment_index'"));
-        co_return;
-    }
-
-    // ---- Build upstream Typesense search request ----
-    auto ts_req = HttpRequest::newHttpRequest();
-    ts_req->setMethod(Get);
-    ts_req->setPath("/collections/" + state->config.typesense_collection +
-                    "/documents/search");
-    ts_req->addHeader("X-TYPESENSE-API-KEY", state->config.typesense_api_key);
-    ts_req->setQueryParameter("q", q);
-    ts_req->setQueryParameter("query_by", "content");
-    ts_req->setQueryParameter("per_page", std::to_string(per_page));
-    ts_req->setQueryParameter("page", std::to_string(page));
-    ts_req->setQueryParameter("sort_by", typesense_sort_by);
-    ts_req->setQueryParameter("prefix", "true");
-    ts_req->setQueryParameter("text_match_type", "max_score");
-    ts_req->setQueryParameter("highlight_full_fields", "content");
-    ts_req->setQueryParameter("highlight_start_tag", "<mark>");
-    ts_req->setQueryParameter("highlight_end_tag", "</mark>");
-    if (!filters.empty())
-    {
-        std::string filter_by;
-        for (size_t i = 0; i < filters.size(); ++i)
-        {
-            if (i > 0)
+            size_t min_views = 0;
+            if (!parse_unsigned(*raw, min_views))
             {
-                filter_by += " && ";
+                callback(json_error(400, "min_view_count must be a non-negative integer"));
+                co_return;
             }
-            filter_by += filters[i];
+            filters.push_back("view_count:>" + std::to_string(min_views));
         }
-        ts_req->setQueryParameter("filter_by", filter_by);
-    }
-    if (group_by_video)
-    {
-        ts_req->setQueryParameter("group_by", "video_id");
-        ts_req->setQueryParameter("group_limit", std::to_string(group_limit));
+        if (!filters.empty())
+        {
+            video_request->setQueryParameter("filter_by", joinFilters(filters));
+        }
+
+        bool group_by_video = false;
+        if (auto raw = get_param(req, "group_by_video"))
+        {
+            if (!parse_bool(*raw, group_by_video))
+            {
+                callback(json_error(400, "group_by_video must be true or false"));
+                co_return;
+            }
+        }
+        size_t group_limit = 3;
+        if (auto raw = get_param(req, "group_limit"))
+        {
+            if (!parse_unsigned(*raw, group_limit) || group_limit < 1 || group_limit > 50)
+            {
+                callback(json_error(400, "group_limit must be an integer between 1 and 50"));
+                co_return;
+            }
+        }
+        if (group_by_video)
+        {
+            video_request->setQueryParameter("group_by", "video_id");
+            video_request->setQueryParameter("group_limit", std::to_string(group_limit));
+        }
     }
 
-    // ---- Backpressure: bound in-flight Typesense calls ----
-    const size_t current = state->inflight.fetch_add(1, std::memory_order_acq_rel);
-    if (current >= state->config.max_inflight)
+    // ---- Build webpage (webpage_passages) request ----
+    HttpRequestPtr webpage_request;
+    if (want_webpages)
     {
-        state->inflight.fetch_sub(1, std::memory_order_relaxed);
+        webpage_request = newTypesenseSearchRequest(
+            state->config, state->config.typesense_webpage_collection);
+        webpage_request->setQueryParameter("q", q);
+        webpage_request->setQueryParameter("query_by", "content,heading");
+        webpage_request->setQueryParameter("query_by_weights", "3,1");
+        webpage_request->setQueryParameter("per_page", std::to_string(per_page));
+        webpage_request->setQueryParameter("page", std::to_string(page));
+        webpage_request->setQueryParameter("sort_by", "_text_match:desc,word_count:desc");
+
+        std::vector<std::string> filters;
+        add_filter(filters, "domain", "domain");
+        add_filter(filters, "author", "author");
+        add_filter(filters, "site_name", "site_name");
+        add_filter(filters, "extractor", "extractor");
+        add_filter(filters, "page_id", "page_id");
+        if (language_value)
+        {
+            filters.push_back("language:=" + filter_value(*language_value));
+        }
+        if (!filters.empty())
+        {
+            webpage_request->setQueryParameter("filter_by", joinFilters(filters));
+        }
+    }
+
+    // ---- Backpressure: bound in-flight Typesense calls (1 or 2 per request) ----
+    const size_t needed = (want_videos ? 1 : 0) + (want_webpages ? 1 : 0);
+    const size_t current = state->inflight.fetch_add(needed, std::memory_order_acq_rel);
+    if (current + needed > state->config.max_inflight)
+    {
+        state->inflight.fetch_sub(needed, std::memory_order_relaxed);
         callback(json_error(429, "overloaded: too many in-flight search requests to Typesense index"));
         co_return;
     }
-    InflightGuard guard{state->inflight};
+    InflightGuard guard{state->inflight, needed};
+    const double timeout = state->config.typesense_timeout_seconds;
 
-    // ---- Await Typesense asynchronously (does not block the event loop) ----
-    auto client = pick_client(*state);
-    HttpResponsePtr upstream;
-    try
+    if (want_videos && want_webpages)
     {
-        upstream = co_await client->sendRequestCoro(
-            ts_req, state->config.typesense_timeout_seconds);
-    }
-    catch (const HttpException &ex)
-    {
-        if (ex.code() == ReqResult::Timeout)
+        // Run both Typesense searches concurrently as child coroutines.
+        auto video_client = pick_client(*state);
+        auto webpage_client = pick_client(*state);
+        auto outcomes = co_await when_all(
+            fetchTypesense(video_client, std::move(video_request), timeout),
+            fetchTypesense(webpage_client, std::move(webpage_request), timeout));
+        auto &video_outcome = std::get<0>(outcomes);
+        auto &webpage_outcome = std::get<1>(outcomes);
+
+        if (video_outcome.error_status != 0)
         {
-            callback(json_error(504, "Typesense request timed out"));
+            callback(json_error(video_outcome.error_status, video_outcome.error_message));
+            co_return;
         }
-        else
+        if (webpage_outcome.error_status != 0)
         {
-            callback(json_error(
-                502, std::string("Typesense request failed: ") + ex.what()));
+            callback(json_error(webpage_outcome.error_status, webpage_outcome.error_message));
+            co_return;
         }
+        if (!video_outcome.response || !webpage_outcome.response)
+        {
+            callback(json_error(502, "empty response from Typesense"));
+            co_return;
+        }
+        const int video_status = static_cast<int>(video_outcome.response->statusCode());
+        const int webpage_status = static_cast<int>(webpage_outcome.response->statusCode());
+        if (video_status >= 400)
+        {
+            callback(passthrough_json(
+                video_status, std::string(video_outcome.response->body())));
+            co_return;
+        }
+        if (webpage_status >= 400)
+        {
+            callback(passthrough_json(
+                webpage_status, std::string(webpage_outcome.response->body())));
+            co_return;
+        }
+        const auto video_body = video_outcome.response->body();
+        const auto webpage_body = webpage_outcome.response->body();
+        std::string combined;
+        combined.reserve(24 + video_body.size() + webpage_body.size());
+        combined += "{\"videos\":";
+        combined.append(video_body.data(), video_body.size());
+        combined += ",\"webpages\":";
+        combined.append(webpage_body.data(), webpage_body.size());
+        combined += "}";
+        callback(passthrough_json(200, std::move(combined)));
         co_return;
     }
-    catch (const std::exception &ex)
+
+    auto request = want_videos ? std::move(video_request) : std::move(webpage_request);
+    auto outcome = co_await fetchTypesense(pick_client(*state), std::move(request), timeout);
+    if (outcome.error_status != 0)
     {
-        callback(json_error(
-            502, std::string("Typesense request failed: ") + ex.what()));
+        callback(json_error(outcome.error_status, outcome.error_message));
         co_return;
     }
-
-    if (!upstream)
+    if (!outcome.response)
     {
         callback(json_error(502, "empty response from Typesense"));
         co_return;
     }
-
-    const int status = static_cast<int>(upstream->statusCode());
-    callback(passthrough_json(status, std::string(upstream->body())));
+    callback(passthrough_json(
+        static_cast<int>(outcome.response->statusCode()),
+        std::string(outcome.response->body())));
     co_return;
 }
-
 }  // namespace
 
 int main()
@@ -592,7 +726,8 @@ int main()
                   << (state->config.typesense_ssl ? "https" : "http") << "://"
                   << state->config.typesense_host << ":"
                   << state->config.typesense_port << "/"
-                  << state->config.typesense_collection
+                  << state->config.typesense_collection << " + "
+                  << state->config.typesense_webpage_collection
                   << " | io_threads=" << state->config.io_threads
                   << " | client_pool=" << state->config.typesense_pool_size
                   << " | max_inflight=" << state->config.max_inflight
