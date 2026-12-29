@@ -10,12 +10,18 @@ import {
 } from "react";
 import { searchContent } from "@/lib/api";
 import type {
+  BookResult,
   PlayerState,
   SearchSource,
   SegmentDocument,
   VideoResult,
   WebpageResult,
 } from "@/lib/types";
+import {
+  BookPassagesPanel,
+  type BookPanelTarget,
+} from "./BookPassagesPanel";
+import { BookResultCard } from "./BookResultCard";
 import { CloseIcon, SearchIcon, WaveIcon } from "./Icons";
 import { ResultCard } from "./ResultCard";
 import {
@@ -32,13 +38,22 @@ const SUGGESTIONS = [
 ];
 
 const SOURCE_OPTIONS: ReadonlyArray<{ value: SearchSource; label: string }> = [
-  { value: "both", label: "Both" },
+  { value: "both", label: "All" },
   { value: "videos", label: "Videos" },
   { value: "webpages", label: "Webpages" },
+  { value: "books", label: "Books" },
 ];
 
-function isSearchSource(value: string | null): value is SearchSource {
-  return value === "videos" || value === "webpages" || value === "both";
+function normalizeSearchSource(value: string | null): SearchSource {
+  if (
+    value === "videos" ||
+    value === "webpages" ||
+    value === "books" ||
+    value === "both"
+  ) {
+    return value;
+  }
+  return "both";
 }
 
 function initialPlayerFor(result: VideoResult): PlayerState {
@@ -97,13 +112,16 @@ export function SearchExperience() {
   const [searchType, setSearchType] = useState<SearchSource>("both");
   const [videos, setVideos] = useState<VideoResult[]>([]);
   const [webpages, setWebpages] = useState<WebpageResult[]>([]);
+  const [books, setBooks] = useState<BookResult[]>([]);
   const [players, setPlayers] = useState<Record<string, PlayerState>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchTimeMs, setSearchTimeMs] = useState<number | null>(null);
   const [webpageFound, setWebpageFound] = useState<number | null>(null);
+  const [bookFound, setBookFound] = useState<number | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
   const [panel, setPanel] = useState<TranscriptPanelTarget | null>(null);
+  const [bookPanel, setBookPanel] = useState<BookPanelTarget | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const searchTypeRef = useRef<SearchSource>("both");
 
@@ -126,12 +144,15 @@ export function SearchExperience() {
       setError(null);
       setVideos([]);
       setWebpages([]);
+      setBooks([]);
       setPlayers({});
       setSearchTimeMs(null);
       setWebpageFound(null);
+      setBookFound(null);
       setActiveQuery(q);
       setHasSearched(true);
       setPanel(null);
+      setBookPanel(null);
 
       if (updateUrl) {
         updateLocationUrl(q, source);
@@ -148,9 +169,11 @@ export function SearchExperience() {
         }
         setVideos(result.videos);
         setWebpages(result.webpages);
+        setBooks(result.books);
         setPlayers(nextPlayers);
         setSearchTimeMs(result.searchTimeMs);
         setWebpageFound(result.webpageFound ?? null);
+        setBookFound(result.bookFound ?? null);
       } catch (err: unknown) {
         if (controller.signal.aborted) {
           return;
@@ -179,13 +202,16 @@ export function SearchExperience() {
     setActiveQuery("");
     setVideos([]);
     setWebpages([]);
+    setBooks([]);
     setPlayers({});
     setSearchTimeMs(null);
     setWebpageFound(null);
+    setBookFound(null);
     setError(null);
     setLoading(false);
     setHasSearched(false);
     setPanel(null);
+    setBookPanel(null);
     updateLocationUrl(null, searchTypeRef.current);
   }, []);
 
@@ -193,10 +219,7 @@ export function SearchExperience() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const initialQuery = params.get("q")?.trim() ?? "";
-    const rawType = params.get("type");
-    const initialType: SearchSource = isSearchSource(rawType)
-      ? rawType
-      : "both";
+    const initialType = normalizeSearchSource(params.get("type"));
     setSearchType(initialType);
     searchTypeRef.current = initialType;
     if (initialQuery) {
@@ -277,6 +300,7 @@ export function SearchExperience() {
   );
 
   const openTranscript = useCallback((result: VideoResult) => {
+    setBookPanel(null);
     setPanel({
       videoId: result.videoId,
       title: result.title,
@@ -285,6 +309,19 @@ export function SearchExperience() {
   }, []);
 
   const closeTranscript = useCallback(() => setPanel(null), []);
+
+  const openBookPassages = useCallback((result: BookResult) => {
+    setPanel(null);
+    setBookPanel({
+      bookId: result.bookId,
+      title: result.title,
+      author: result.author,
+      format: result.format,
+      passageId: result.id,
+    });
+  }, []);
+
+  const closeBookPassages = useCallback(() => setBookPanel(null), []);
 
   const seekFromPanel = useCallback(
     (document: SegmentDocument) => {
@@ -304,8 +341,17 @@ export function SearchExperience() {
     () => new Set(webpages.map((result) => result.pageId)).size,
     [webpages],
   );
+  const bookCount = useMemo(
+    () => new Set(books.map((result) => result.bookId)).size,
+    [books],
+  );
   const totalWebpageMatches = webpageFound ?? webpages.length;
-  const hasAnyResults = videos.length > 0 || webpages.length > 0;
+  const totalBookMatches = bookFound ?? books.length;
+  const includeVideos = searchType === "both" || searchType === "videos";
+  const includeWebpages = searchType === "both" || searchType === "webpages";
+  const includeBooks = searchType === "both" || searchType === "books";
+  const hasAnyResults =
+    videos.length > 0 || webpages.length > 0 || books.length > 0;
   const activeSegmentId =
     panel !== null ? (players[panel.videoId]?.activeSegmentId ?? null) : null;
 
@@ -314,20 +360,27 @@ export function SearchExperience() {
     resultsSummary = `Searching for “${activeQuery}”...`;
   } else if (hasAnyResults) {
     const parts: string[] = [];
-    if (searchType !== "webpages" && videos.length > 0) {
+    if (includeVideos && videos.length > 0) {
       parts.push(
         `${totalVideoMatches.toLocaleString()} ${
           totalVideoMatches === 1 ? "match" : "matches"
         } across ${videos.length} ${videos.length === 1 ? "video" : "videos"}`,
       );
     }
-    if (searchType !== "videos" && webpages.length > 0) {
+    if (includeWebpages && webpages.length > 0) {
       parts.push(
         `${totalWebpageMatches.toLocaleString()} webpage ${
           totalWebpageMatches === 1 ? "passage" : "passages"
         } across ${webpagePageCount} ${
           webpagePageCount === 1 ? "page" : "pages"
         }`,
+      );
+    }
+    if (includeBooks && books.length > 0) {
+      parts.push(
+        `${totalBookMatches.toLocaleString()} book ${
+          totalBookMatches === 1 ? "passage" : "passages"
+        } across ${bookCount} ${bookCount === 1 ? "book" : "books"}`,
       );
     }
     resultsSummary = parts.join(" · ");
@@ -342,7 +395,7 @@ export function SearchExperience() {
           </span>
           <span className="brand-copy">
             <span className="brand-name">LectureSearch</span>
-            <span className="brand-tag">spoken-word search</span>
+            <span className="brand-tag">lecture, web &amp; book search</span>
           </span>
         </a>
       </header>
@@ -353,12 +406,13 @@ export function SearchExperience() {
           aria-label="Search"
         >
           <div className="hero-inner">
-            <p className="eyebrow">Search lectures &amp; articles</p>
+            <p className="eyebrow">Search lectures, articles &amp; books</p>
             <h1>Find the exact moment it was said.</h1>
             {!hasSearched && (
               <p className="hero-subtitle">
-                Search across lecture transcripts and technical articles by
-                keyword, then jump straight to that timestamp or passage.
+                Search across lecture transcripts, technical articles, and books
+                by keyword, then jump straight to that timestamp, passage, or
+                page.
               </p>
             )}
 
@@ -369,8 +423,8 @@ export function SearchExperience() {
                 className="search-input"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search transcripts and articles... e.g. “peak finding”"
-                aria-label="Search lecture transcripts and technical articles"
+                placeholder="Search transcripts, articles, and books... e.g. “peak finding”"
+                aria-label="Search lecture transcripts, technical articles, and books"
                 autoComplete="off"
                 spellCheck={false}
                 enterKeyHint="search"
@@ -499,7 +553,7 @@ export function SearchExperience() {
 
             {!loading && !error && hasAnyResults && (
               <div className="results-groups">
-                {searchType !== "webpages" && videos.length > 0 && (
+                {includeVideos && videos.length > 0 && (
                   <div className="results-group">
                     {searchType === "both" && (
                       <div className="group-header">
@@ -525,7 +579,7 @@ export function SearchExperience() {
                   </div>
                 )}
 
-                {searchType !== "videos" && webpages.length > 0 && (
+                {includeWebpages && webpages.length > 0 && (
                   <div className="results-group">
                     {searchType === "both" && (
                       <div className="group-header">
@@ -543,6 +597,29 @@ export function SearchExperience() {
                     </div>
                   </div>
                 )}
+
+                {includeBooks && books.length > 0 && (
+                  <div className="results-group">
+                    {searchType === "both" && (
+                      <div className="group-header">
+                        <span className="eyebrow">From books</span>
+                        <span className="count-pill">
+                          {books.length}{" "}
+                          {books.length === 1 ? "passage" : "passages"}
+                        </span>
+                      </div>
+                    )}
+                    <div className="results-list webpage-results-list">
+                      {books.map((result) => (
+                        <BookResultCard
+                          key={result.id}
+                          result={result}
+                          onOpenPassages={openBookPassages}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -555,6 +632,12 @@ export function SearchExperience() {
         activeSegmentId={activeSegmentId}
         onSeek={seekFromPanel}
         onClose={closeTranscript}
+      />
+
+      <BookPassagesPanel
+        panel={bookPanel}
+        query={activeQuery}
+        onClose={closeBookPassages}
       />
     </div>
   );

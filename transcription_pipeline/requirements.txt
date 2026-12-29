@@ -11,5 +11,7 @@ mlx-whisper
 requests
 beautifulsoup4
 trafilatura
+ebooklib
+pymupdf
 
 

@@ -10,6 +10,7 @@ Website to help you find spoken words in the exact timestamp of video lectures a
 3. ETL Pipeline
     * Audio transcription pipeline (`transcription_pipeline/audio/`)
     * Web page scraping pipeline (`transcription_pipeline/webpages/`)
+    * Book extraction pipeline for EPUB + PDF (`transcription_pipeline/epub/`)
     * Upload to search index (and future vector index) via CLI
     * Will be productionized as async job / pipeline on GPU workers
 
@@ -29,11 +30,11 @@ Website to help you find spoken words in the exact timestamp of video lectures a
 
 ## TODO
 
-- [ ] **P0**: Scale up the transcription and embedding pipelines with GPU workers in K8s and web scraping pipelines with CPU workers in K8s
+- [ ] **P0**: Scale up the transcription and embedding pipelines with GPU workers in K8s and web scraping/book extraction pipelines with CPU workers in K8s
 - [ ] **P0**: Add more data sources to index
   - [ ] Podcast transcription/scraping
-  - [ ] Web page scraping
-  - [ ] epub files
+  - [x] Web page scraping
+  - [x] EPUB and PDF books
 - [ ] **P0**: Add embedding workers and index in Typesense to support semantic retrieval
   - Use [Qwen3 embedding model](https://huggingface.co/Qwen/Qwen3-Embedding-8B)
 - [ ] **P0**: More robust search ranking:
@@ -49,6 +50,6 @@ Website to help you find spoken words in the exact timestamp of video lectures a
       - [Offline] Generate synthetic data and ranked results
       - Have LLM grade how relevant each result is
       - Finetune the model with good results (top ranked results from query) and bad results (random results) via [this recipe](https://huggingface.co/BAAI/bge-reranker-v2-m3#fine-tune)
-  - *OPTIONAL: we can also feed this data into a LLM to then develop a fully-fledged Q&A tool to answer full questions instead of just providing sources.*
+  - *OPTIONAL: we can also feed this data into a LLM to then develop a fully-fledged Q&A tool to answer full questions instead of just providing sources. We can also leverage this in queries to transcribe videos like "index all the cppcon videos that talk about low latency optimizations".*
 - [ ] **P1**: Add profiling and logging of performance stats to observability tools (Prometheus)
 - [ ] **P1**: Deploy the transcription pipeline as an Airflow pipeline

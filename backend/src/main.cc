@@ -41,6 +41,7 @@ struct Config {
     std::string typesense_api_key;
     std::string typesense_collection = "transcript_segments";
     std::string typesense_webpage_collection = "webpage_passages";
+    std::string typesense_book_collection = "book_passages";
 
     size_t typesense_pool_size = 32;
     size_t max_inflight = 32;
@@ -205,6 +206,10 @@ Config load_config()
     if (auto v = env_string("TYPESENSE_WEBPAGE_COLLECTION"))
     {
         cfg.typesense_webpage_collection = *v;
+    }
+    if (auto v = env_string("TYPESENSE_BOOK_COLLECTION"))
+    {
+        cfg.typesense_book_collection = *v;
     }
     cfg.typesense_pool_size =
         env_number<size_t>("TYPESENSE_POOL_SIZE", 32, 1, 1024);
@@ -478,23 +483,36 @@ Task<> searchHandler(HttpRequestPtr req,
     }
 
     std::string type = get_param_alias(req, "type", "search_type").value_or("videos");
-    if (type != "videos" && type != "webpages" && type != "both")
+    if (type == "all")
     {
-        callback(json_error(400, "type must be 'videos', 'webpages', or 'both'"));
+        type = "both";
+    }
+    if (type != "videos" && type != "webpages" && type != "books" && type != "both")
+    {
+        callback(json_error(
+            400, "type must be 'videos', 'webpages', 'books', or 'both' (alias 'all')"));
         co_return;
     }
     const bool want_videos = (type == "videos" || type == "both");
     const bool want_webpages = (type == "webpages" || type == "both");
+    const bool want_books = (type == "books" || type == "both");
 
     std::string sort_by_param = get_param(req, "sort_by").value_or("relevance");
-    if (sort_by_param != "relevance" && sort_by_param != "segment_index")
+    if (sort_by_param != "relevance" && sort_by_param != "segment_index" &&
+        sort_by_param != "passage_index")
     {
-        callback(json_error(400, "sort_by must be 'relevance' or 'segment_index'"));
+        callback(json_error(
+            400, "sort_by must be 'relevance', 'segment_index', or 'passage_index'"));
         co_return;
     }
-    if (want_webpages && sort_by_param == "segment_index")
+    if (sort_by_param == "segment_index" && type != "videos")
     {
         callback(json_error(400, "sort_by=segment_index is only supported for type=videos"));
+        co_return;
+    }
+    if (sort_by_param == "passage_index" && type != "books")
+    {
+        callback(json_error(400, "sort_by=passage_index is only supported for type=books"));
         co_return;
     }
 
@@ -530,9 +548,9 @@ Task<> searchHandler(HttpRequestPtr req,
         video_request->setQueryParameter("page", std::to_string(page));
         video_request->setQueryParameter(
             "sort_by",
-            sort_by_param == "relevance"
-                ? "_text_match:desc,view_count:desc"
-                : "segment_index:asc");
+            sort_by_param == "segment_index"
+                ? "segment_index:asc"
+                : "_text_match:desc,view_count:desc");
 
         std::vector<std::string> filters;
         add_filter(filters, "video_id", "video_id");
@@ -614,8 +632,43 @@ Task<> searchHandler(HttpRequestPtr req,
         }
     }
 
-    // ---- Backpressure: bound in-flight Typesense calls (1 or 2 per request) ----
-    const size_t needed = (want_videos ? 1 : 0) + (want_webpages ? 1 : 0);
+    // ---- Build book (book_passages) request ----
+    HttpRequestPtr book_request;
+    if (want_books)
+    {
+        book_request = newTypesenseSearchRequest(
+            state->config, state->config.typesense_book_collection);
+        book_request->setQueryParameter("q", q);
+        book_request->setQueryParameter("query_by", "content,heading");
+        book_request->setQueryParameter("query_by_weights", "3,1");
+        book_request->setQueryParameter("per_page", std::to_string(per_page));
+        book_request->setQueryParameter("page", std::to_string(page));
+        book_request->setQueryParameter(
+            "sort_by",
+            sort_by_param == "passage_index"
+                ? "passage_index:asc"
+                : "_text_match:desc,word_count:desc");
+
+        std::vector<std::string> filters;
+        add_filter(filters, "author", "author");
+        add_filter(filters, "publisher", "publisher");
+        add_filter(filters, "isbn", "isbn");
+        add_filter(filters, "format", "format");
+        add_filter(filters, "book_id", "book_id");
+        add_filter(filters, "extractor", "extractor");
+        if (language_value)
+        {
+            filters.push_back("language:=" + filter_value(*language_value));
+        }
+        if (!filters.empty())
+        {
+            book_request->setQueryParameter("filter_by", joinFilters(filters));
+        }
+    }
+
+    // ---- Backpressure: bound in-flight Typesense calls (1 or 3 per request) ----
+    const size_t needed =
+        (want_videos ? 1 : 0) + (want_webpages ? 1 : 0) + (want_books ? 1 : 0);
     const size_t current = state->inflight.fetch_add(needed, std::memory_order_acq_rel);
     if (current + needed > state->config.max_inflight)
     {
@@ -626,16 +679,19 @@ Task<> searchHandler(HttpRequestPtr req,
     InflightGuard guard{state->inflight, needed};
     const double timeout = state->config.typesense_timeout_seconds;
 
-    if (want_videos && want_webpages)
+    if (want_videos && want_webpages && want_books)
     {
-        // Run both Typesense searches concurrently as child coroutines.
+        // Run all three Typesense searches concurrently as child coroutines.
         auto video_client = pick_client(*state);
         auto webpage_client = pick_client(*state);
+        auto book_client = pick_client(*state);
         auto outcomes = co_await when_all(
             fetchTypesense(video_client, std::move(video_request), timeout),
-            fetchTypesense(webpage_client, std::move(webpage_request), timeout));
+            fetchTypesense(webpage_client, std::move(webpage_request), timeout),
+            fetchTypesense(book_client, std::move(book_request), timeout));
         auto &video_outcome = std::get<0>(outcomes);
         auto &webpage_outcome = std::get<1>(outcomes);
+        auto &book_outcome = std::get<2>(outcomes);
 
         if (video_outcome.error_status != 0)
         {
@@ -647,13 +703,19 @@ Task<> searchHandler(HttpRequestPtr req,
             callback(json_error(webpage_outcome.error_status, webpage_outcome.error_message));
             co_return;
         }
-        if (!video_outcome.response || !webpage_outcome.response)
+        if (book_outcome.error_status != 0)
+        {
+            callback(json_error(book_outcome.error_status, book_outcome.error_message));
+            co_return;
+        }
+        if (!video_outcome.response || !webpage_outcome.response || !book_outcome.response)
         {
             callback(json_error(502, "empty response from Typesense"));
             co_return;
         }
         const int video_status = static_cast<int>(video_outcome.response->statusCode());
         const int webpage_status = static_cast<int>(webpage_outcome.response->statusCode());
+        const int book_status = static_cast<int>(book_outcome.response->statusCode());
         if (video_status >= 400)
         {
             callback(passthrough_json(
@@ -666,20 +728,33 @@ Task<> searchHandler(HttpRequestPtr req,
                 webpage_status, std::string(webpage_outcome.response->body())));
             co_return;
         }
+        if (book_status >= 400)
+        {
+            callback(passthrough_json(
+                book_status, std::string(book_outcome.response->body())));
+            co_return;
+        }
         const auto video_body = video_outcome.response->body();
         const auto webpage_body = webpage_outcome.response->body();
+        const auto book_body = book_outcome.response->body();
         std::string combined;
-        combined.reserve(24 + video_body.size() + webpage_body.size());
+        combined.reserve(
+            36 + video_body.size() + webpage_body.size() + book_body.size());
         combined += "{\"videos\":";
         combined.append(video_body.data(), video_body.size());
         combined += ",\"webpages\":";
         combined.append(webpage_body.data(), webpage_body.size());
+        combined += ",\"books\":";
+        combined.append(book_body.data(), book_body.size());
         combined += "}";
         callback(passthrough_json(200, std::move(combined)));
         co_return;
     }
 
-    auto request = want_videos ? std::move(video_request) : std::move(webpage_request);
+    auto request = want_videos
+                       ? std::move(video_request)
+                       : (want_webpages ? std::move(webpage_request)
+                                        : std::move(book_request));
     auto outcome = co_await fetchTypesense(pick_client(*state), std::move(request), timeout);
     if (outcome.error_status != 0)
     {
@@ -727,7 +802,8 @@ int main()
                   << state->config.typesense_host << ":"
                   << state->config.typesense_port << "/"
                   << state->config.typesense_collection << " + "
-                  << state->config.typesense_webpage_collection
+                  << state->config.typesense_webpage_collection << " + "
+                  << state->config.typesense_book_collection
                   << " | io_threads=" << state->config.io_threads
                   << " | client_pool=" << state->config.typesense_pool_size
                   << " | max_inflight=" << state->config.max_inflight

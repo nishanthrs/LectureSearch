@@ -78,7 +78,7 @@ export interface VideoResult {
   firstMatchMs: number;
 }
 
-export type SearchSource = "videos" | "webpages" | "both";
+export type SearchSource = "videos" | "webpages" | "books" | "both";
 
 export interface PlayerState {
   startSecond: number;
@@ -128,9 +128,52 @@ export interface WebpageSearchResponse {
   message?: string;
 }
 
+export interface BookPassageDocument {
+  id: string;
+  book_id: string;
+  passage_index: number;
+  content: string;
+  heading?: string;
+  location_type: "page" | "loc" | string;
+  page_number?: number;
+  loc?: number;
+  char_start?: number;
+  char_end?: number;
+  title?: string;
+  author?: string;
+  publisher?: string;
+  published_date?: string;
+  published_ts?: number;
+  language?: string;
+  isbn?: string;
+  format: string;
+  extractor?: string;
+  page_count?: number;
+  passage_count?: number;
+  word_count: number;
+}
+
+export interface BookHit {
+  document: BookPassageDocument;
+  highlights?: HighlightInfo[];
+  highlight?: Record<string, string>;
+  text_match?: number;
+}
+
+export interface BookSearchResponse {
+  found?: number;
+  found_docs?: number;
+  out_of?: number;
+  page?: number;
+  search_time_ms?: number;
+  hits?: BookHit[];
+  message?: string;
+}
+
 export interface BothSearchResponse {
   videos?: SearchResponse;
   webpages?: WebpageSearchResponse;
+  books?: BookSearchResponse;
 }
 
 export interface WebpageResult {
@@ -152,9 +195,34 @@ export interface WebpageResult {
   wordCount: number;
 }
 
+export interface BookResult {
+  id: string;
+  bookId: string;
+  passageIndex: number;
+  content: string;
+  highlight: string;
+  heading?: string;
+  locationType: string;
+  pageNumber?: number;
+  loc?: number;
+  title: string;
+  author?: string;
+  publisher?: string;
+  publishedDate?: string;
+  publishedTs?: number;
+  language?: string;
+  isbn?: string;
+  format: string;
+  pageCount?: number;
+  passageCount?: number;
+  wordCount: number;
+}
+
 export interface ContentSearchResult {
   videos: VideoResult[];
   webpages: WebpageResult[];
+  books: BookResult[];
   searchTimeMs: number | null;
   webpageFound?: number;
+  bookFound?: number;
 }

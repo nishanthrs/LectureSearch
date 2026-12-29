@@ -13,6 +13,7 @@ transcription_pipeline/.typesense/
 transcription_pipeline/logs/
 transcription_pipeline/audio/logs/
 transcription_pipeline/webpages/logs/
+transcription_pipeline/epub/logs/
 __pycache__/
 backend/build/
 

@@ -1,4 +1,8 @@
 import type {
+  BookHit,
+  BookPassageDocument,
+  BookResult,
+  BookSearchResponse,
   BothSearchResponse,
   ContentSearchResult,
   GroupedHit,
@@ -219,6 +223,67 @@ export async function searchWebpages(
   };
 }
 
+function mapBookHit(hit: BookHit): BookResult {
+  const doc = hit.document;
+  const fromHighlights = hit.highlights?.find((item) => item.field === "content");
+  const highlight =
+    fromHighlights?.value ??
+    fromHighlights?.snippet ??
+    hit.highlights?.[0]?.value ??
+    hit.highlights?.[0]?.snippet ??
+    hit.highlight?.content ??
+    doc.content;
+  return {
+    id: doc.id,
+    bookId: doc.book_id,
+    passageIndex: doc.passage_index,
+    content: doc.content,
+    highlight,
+    heading: doc.heading,
+    locationType: doc.location_type,
+    pageNumber: doc.page_number,
+    loc: doc.loc,
+    title: doc.title || "Untitled book",
+    author: doc.author,
+    publisher: doc.publisher,
+    publishedDate: doc.published_date,
+    publishedTs: doc.published_ts,
+    language: doc.language,
+    isbn: doc.isbn,
+    format: doc.format || "book",
+    pageCount: doc.page_count,
+    passageCount: doc.passage_count,
+    wordCount: doc.word_count,
+  };
+}
+
+export async function searchBooks(
+  query: string,
+  signal?: AbortSignal,
+): Promise<{
+  results: BookResult[];
+  searchTimeMs: number | null;
+  found: number;
+}> {
+  const data = await fetchSearch<BookSearchResponse>(
+    {
+      q: query,
+      type: "books",
+      per_page: "12",
+      page: "1",
+    },
+    signal,
+  );
+  const results = (data.hits ?? [])
+    .map(mapBookHit)
+    .filter((item) => Boolean(item.id));
+  return {
+    results,
+    searchTimeMs: data.search_time_ms ?? null,
+    found: data.found ?? results.length,
+  };
+}
+
 export async function searchContent(
   query: string,
   source: SearchSource,
@@ -226,15 +291,26 @@ export async function searchContent(
 ): Promise<ContentSearchResult> {
   if (source === "videos") {
     const { results, searchTimeMs } = await searchVideos(query, signal);
-    return { videos: results, webpages: [], searchTimeMs };
+    return { videos: results, webpages: [], books: [], searchTimeMs };
   }
   if (source === "webpages") {
     const { results, searchTimeMs, found } = await searchWebpages(query, signal);
     return {
       videos: [],
       webpages: results,
+      books: [],
       searchTimeMs,
       webpageFound: found,
+    };
+  }
+  if (source === "books") {
+    const { results, searchTimeMs, found } = await searchBooks(query, signal);
+    return {
+      videos: [],
+      webpages: [],
+      books: results,
+      searchTimeMs,
+      bookFound: found,
     };
   }
 
@@ -253,23 +329,75 @@ export async function searchContent(
 
   const videoResponse = data.videos;
   const webpageResponse = data.webpages;
+  const bookResponse = data.books;
   const videos = (videoResponse?.grouped_hits ?? [])
     .map(mapGroupToResult)
     .filter((item): item is VideoResult => item !== null);
   const webpages = (webpageResponse?.hits ?? [])
     .map(mapWebpageHit)
     .filter((item) => Boolean(item.id));
+  const books = (bookResponse?.hits ?? [])
+    .map(mapBookHit)
+    .filter((item) => Boolean(item.id));
   const times = [
     videoResponse?.search_time_ms,
     webpageResponse?.search_time_ms,
+    bookResponse?.search_time_ms,
   ].filter((value): value is number => typeof value === "number");
 
   return {
     videos,
     webpages,
+    books,
     searchTimeMs: times.length ? Math.max(...times) : null,
     webpageFound: webpageResponse?.found ?? webpages.length,
+    bookFound: bookResponse?.found ?? books.length,
   };
+}
+
+const bookPassagesCache = new Map<string, BookPassageDocument[]>();
+
+export async function fetchBookPassages(
+  bookId: string,
+  signal?: AbortSignal,
+): Promise<BookPassageDocument[]> {
+  const cached = bookPassagesCache.get(bookId);
+  if (cached) {
+    return cached;
+  }
+
+  const baseParams = {
+    q: "*",
+    type: "books",
+    book_id: bookId,
+    sort_by: "passage_index",
+    per_page: String(SEARCH_PAGE_SIZE),
+  };
+  const first = await fetchSearch<BookSearchResponse>(
+    { ...baseParams, page: "1" },
+    signal,
+  );
+  const total = first.found ?? 0;
+  const pageCount = Math.max(1, Math.ceil(total / SEARCH_PAGE_SIZE));
+
+  const restPages =
+    pageCount > 1
+      ? await Promise.all(
+          Array.from({ length: pageCount - 1 }, (_, index) =>
+            fetchSearch<BookSearchResponse>(
+              { ...baseParams, page: String(index + 2) },
+              signal,
+            ),
+          ),
+        )
+      : [];
+
+  const docs = [first, ...restPages]
+    .flatMap((page) => (page.hits ?? []).map((hit) => hit.document))
+    .sort((a, b) => a.passage_index - b.passage_index);
+
+  bookPassagesCache.set(bookId, docs);
+  return docs;
 }
 
 const transcriptCache = new Map<string, SegmentDocument[]>();

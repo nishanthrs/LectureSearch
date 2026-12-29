@@ -35,6 +35,30 @@ export function formatUploadDate(timestampSeconds: number | undefined): string {
   }
 }
 
+export function formatBookLocation(location: {
+  locationType?: string;
+  location_type?: string;
+  pageNumber?: number;
+  page_number?: number;
+  loc?: number;
+  passageIndex?: number;
+  passage_index?: number;
+}): string {
+  const pageNumber = location.pageNumber ?? location.page_number;
+  const passageIndex = location.passageIndex ?? location.passage_index;
+  const locationType = location.locationType ?? location.location_type;
+  if (typeof pageNumber === "number") {
+    return `Page ${pageNumber}`;
+  }
+  if (typeof location.loc === "number") {
+    return `Loc ${location.loc.toLocaleString()}`;
+  }
+  if (typeof passageIndex === "number") {
+    return `Passage ${passageIndex + 1}`;
+  }
+  return locationType === "page" ? "Page —" : "Loc —";
+}
+
 export function formatViews(views: number | undefined): string {
   if (views === undefined || views === null || Number.isNaN(views)) {
     return "—";
