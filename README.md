@@ -35,6 +35,7 @@ Website to help you find spoken words in the exact timestamp of video lectures a
   - [ ] Web page scraping
   - [ ] epub files
 - [ ] **P0**: Add embedding workers and index in Typesense to support semantic retrieval
+  - Use [Qwen3 embedding model](https://huggingface.co/Qwen/Qwen3-Embedding-8B)
 - [ ] **P0**: More robust search ranking:
   - Run 3 searches in parallel:
     - Keyword/fuzzy search
