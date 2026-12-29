@@ -5,7 +5,7 @@ In the first version, you'll be able to search through MIT OCW videos for course
 
 ## Structure
 1. Backend Web Server
-    * Written in Rust on Axum web framework
+    * Written in C++ using Drogon (`backend/`, see `backend/README.md` and `backend/WEB_SERVER_DESIGN.md`)
 2. Frontend
     * Written via NextJS framework
 3. ETL Pipeline

@@ -12,5 +12,6 @@ transcription_pipeline/.venv/
 transcription_pipeline/logs/
 transcription_pipeline/.typesense/
 __pycache__/
+backend/build/
 
 .vscode/
