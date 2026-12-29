@@ -43,6 +43,7 @@ struct Config {
     size_t typesense_pool_size = 32;
     size_t max_inflight = 32;
     double typesense_timeout_seconds = 2.0;
+    std::string cors_origin = "*";
 };
 
 struct ServerState {
@@ -205,6 +206,10 @@ Config load_config()
         "MAX_INFLIGHT_TYPESENSE", cfg.typesense_pool_size, 1, 10000);
     cfg.typesense_timeout_seconds =
         env_number<double>("TYPESENSE_TIMEOUT_SECONDS", 2.0, 0.05, 60.0);
+    if (auto origin = env_string("CORS_ORIGIN"))
+    {
+        cfg.cors_origin = trim(*origin);
+    }
     return cfg;
 }
 
@@ -281,12 +286,25 @@ std::string filter_value(std::string_view raw)
     return "`" + value + "`";
 }
 
+void add_cors_headers(const HttpResponsePtr &resp)
+{
+    const std::string origin = g_state ? g_state->config.cors_origin : "*";
+    resp->addHeader("Access-Control-Allow-Origin", origin);
+    if (origin != "*")
+    {
+        resp->addHeader("Vary", "Origin");
+    }
+    resp->addHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    resp->addHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
 HttpResponsePtr json_error(int status, const std::string &message)
 {
     Json::Value body;
     body["error"] = message;
     auto resp = HttpResponse::newHttpJsonResponse(body);
     resp->setStatusCode(static_cast<HttpStatusCode>(status));
+    add_cors_headers(resp);
     return resp;
 }
 
@@ -296,6 +314,7 @@ HttpResponsePtr passthrough_json(int status, std::string body)
     resp->setStatusCode(static_cast<HttpStatusCode>(status));
     resp->setContentTypeCode(CT_APPLICATION_JSON);
     resp->setBody(std::move(body));
+    add_cors_headers(resp);
     return resp;
 }
 
@@ -344,6 +363,14 @@ Task<> searchHandler(HttpRequestPtr req,
     if (!state)
     {
         callback(json_error(500, "server not configured"));
+        co_return;
+    }
+    if (req->method() == Options)
+    {
+        auto resp = HttpResponse::newHttpResponse();
+        resp->setStatusCode(static_cast<HttpStatusCode>(204));
+        add_cors_headers(resp);
+        callback(resp);
         co_return;
     }
 
@@ -397,6 +424,7 @@ Task<> searchHandler(HttpRequestPtr req,
         }
     };
 
+    add_equality_filter("video_id", "video_id");
     add_equality_filter("channel", "channel");
     add_equality_filter("channel_id", "channel_id");
     add_equality_filter("playlist_titles", "playlist_title", "playlist");
@@ -434,6 +462,22 @@ Task<> searchHandler(HttpRequestPtr req,
         }
     }
 
+    std::string sort_by_param = get_param(req, "sort_by").value_or("relevance");
+    std::string typesense_sort_by;
+    if (sort_by_param == "relevance")
+    {
+        typesense_sort_by = "_text_match:desc,view_count:desc";
+    }
+    else if (sort_by_param == "segment_index")
+    {
+        typesense_sort_by = "segment_index:asc";
+    }
+    else
+    {
+        callback(json_error(400, "sort_by must be 'relevance' or 'segment_index'"));
+        co_return;
+    }
+
     // ---- Build upstream Typesense search request ----
     auto ts_req = HttpRequest::newHttpRequest();
     ts_req->setMethod(Get);
@@ -444,7 +488,7 @@ Task<> searchHandler(HttpRequestPtr req,
     ts_req->setQueryParameter("query_by", "content");
     ts_req->setQueryParameter("per_page", std::to_string(per_page));
     ts_req->setQueryParameter("page", std::to_string(page));
-    ts_req->setQueryParameter("sort_by", "_text_match:desc,view_count:desc");
+    ts_req->setQueryParameter("sort_by", typesense_sort_by);
     ts_req->setQueryParameter("prefix", "true");
     ts_req->setQueryParameter("text_match_type", "max_score");
     ts_req->setQueryParameter("highlight_full_fields", "content");
@@ -541,7 +585,7 @@ int main()
         app().setLogLevel(trantor::Logger::kWarn);
         app().addListener(state->config.listen_host, state->config.listen_port);
         app().setThreadNum(state->config.io_threads);
-        app().registerHandler("/search", &searchHandler, {Get});
+        app().registerHandler("/search", &searchHandler, {Get, Options});
 
         std::cout << "Listening on http://" << state->config.listen_host << ":"
                   << state->config.listen_port << " | Typesense "

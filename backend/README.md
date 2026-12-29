@@ -44,6 +44,7 @@ The key is only sent server-side to Typesense, never to clients.
 | `TYPESENSE_POOL_SIZE` | `32` | Async HTTP client pool size |
 | `MAX_INFLIGHT_TYPESENSE` | pool size (`32`) | Max concurrent Typesense calls; excess → 429 |
 | `TYPESENSE_TIMEOUT_SECONDS` | `2.0` | Per-request upstream timeout; timeout → 504 |
+| `CORS_ORIGIN` | `*` | `Access-Control-Allow-Origin` value for browser clients (set to your frontend origin in production) |
 
 ## API
 
@@ -54,6 +55,7 @@ All parameters are optional; no `q` means browse with `q=*`.
 | Query param | Maps to Typesense | Notes |
 |---|---|---|
 | `q` | `q` | Keyword query (max 1000 chars; default `*`) |
+| `video_id` | `video_id:=...` | Filter to a single video (used to fetch full transcripts) |
 | `channel` | `filter_by=channel:=`...`` | Channel name filter |
 | `channel_id` | `channel_id:=...` | Channel id filter |
 | `playlist_title` (alias `playlist`) | `playlist_titles:=...` | Playlist name filter |
@@ -65,6 +67,7 @@ All parameters are optional; no `q` means browse with `q=*`.
 | `per_page` | `per_page` | 1–100, default 20 |
 | `group_by_video` | `group_by=video_id` | `true`/`false`, default false |
 | `group_limit` | `group_limit` | 1–50, default 3 (used with group_by_video) |
+| `sort_by` | `sort_by` | `relevance` (default) or `segment_index` (ascending transcript order) |
 
 Fixed query settings: `query_by=content`, `sort_by=_text_match:desc,view_count:desc`, `prefix=true`, `text_match_type=max_score`, `highlight_full_fields=content` (`<mark>...</mark>` tags). The Typesense JSON response (hits/grouped_hits/found/highlights, etc.) is returned as-is with the upstream status code.
 
@@ -87,6 +90,14 @@ curl -sG "http://127.0.0.1:8080/search" \
   --data-urlencode "q=netflix" \
   --data-urlencode "group_by_video=true" \
   --data-urlencode "group_limit=2"
+
+# Fetch one page of a video's full transcript in segment order
+curl -sG "http://127.0.0.1:8080/search" \
+  --data-urlencode "q=*" \
+  --data-urlencode "video_id=HtSuA80QTyo" \
+  --data-urlencode "sort_by=segment_index" \
+  --data-urlencode "per_page=100" \
+  --data-urlencode "page=1"
 ```
 
 Errors are JSON `{"error": "..."}`:

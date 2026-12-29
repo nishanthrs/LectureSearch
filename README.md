@@ -7,7 +7,7 @@ In the first version, you'll be able to search through MIT OCW videos for course
 1. Backend Web Server
     * Written in C++ using Drogon (`backend/`, see `backend/README.md` and `backend/WEB_SERVER_DESIGN.md`)
 2. Frontend
-    * Written via NextJS framework
+    * Written with Next.js + TypeScript (`frontend/`, see `frontend/README.md`)
 3. ETL Pipeline
     * Will be productionized as async job/pipeline on workers
 
@@ -26,3 +26,9 @@ In the first version, you'll be able to search through MIT OCW videos for course
 5. If we want to scale up the workers, we can manage and deploy them via Kubernetes. Since these are ML workloads, we can optimize it even further to run on the [GPU cloud](https://vast.ai/docs/overview/introduction) and transcribe via the [FasterWhisper framework](https://github.com/SYSTRAN/faster-whisper).
 
 NOTE: This is definitely a bit overengineered for our limited scale, but the main purpose of this project is to be a learning exercise in ML inference and distributed computing.
+
+## TODO
+
+- [ ] **P0** — Scale up the transcription pipeline with GPU workers in Kubernetes
+- [ ] **P1** — Add profiling and logging of performance stats to observability tools (Prometheus)
+- [ ] **P1** — Deploy the transcription pipeline as an Airflow pipeline
