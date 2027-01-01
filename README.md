@@ -8,7 +8,7 @@ Website to help you find spoken words in the exact timestamp of video lectures a
 2. Frontend
     * Written with Next.js + TypeScript
 3. ETL Pipeline
-    * Audio transcription pipeline (`transcription_pipeline/audio/`)
+    * Audio transcription pipeline (`transcription_pipeline/audio/`; Modal autoscaling GPU batch transcription in [`audio/MODAL.md`](transcription_pipeline/audio/MODAL.md))
     * Web page scraping pipeline (`transcription_pipeline/webpages/`)
     * Book extraction pipeline for EPUB + PDF (`transcription_pipeline/epub/`)
     * Upload to search index (and future vector index) via CLI
@@ -31,10 +31,15 @@ Website to help you find spoken words in the exact timestamp of video lectures a
 ## TODO
 
 - [ ] **P0**: Scale up the transcription and embedding pipelines with GPU workers in K8s and web scraping/book extraction pipelines with CPU workers in K8s
+- [ ] **P0**: Avoid YouTube bot detection when downloading videos with `yt-dlp` on Modal CPU workers (`Sign in to confirm you're not a bot`) — see [Errors Encountered](transcription_pipeline/audio/MODAL.md#errors-encountered) for possible solutions (cookies via Modal Secret/Volume, PO-token provider, residential proxy, or decoupled downloading)
 - [ ] **P0**: Add more data sources to index
-  - [ ] Podcast transcription/scraping
+  - [x] Podcast transcription/scraping
+    - Input: youtube video links
   - [x] Web page scraping
+    - Input: web pages
   - [x] EPUB and PDF books
+    - Input: local epub and pdf files
+    - [ ] Can extend this to automatically download and fetch epub files of books (given a book title) or online links to pdf files
 - [ ] **P0**: Add embedding workers and index in Typesense to support semantic retrieval
   - Use [Qwen3 embedding model](https://huggingface.co/Qwen/Qwen3-Embedding-8B)
 - [ ] **P0**: More robust search ranking:

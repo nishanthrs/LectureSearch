@@ -20,6 +20,7 @@ from .audio_utils import DEFAULT_MAX_CHUNK_SECONDS, split_audio
 
 LOCAL_WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
 OPENROUTER_WHISPER_MODEL = "openai/whisper-large-v3-turbo"
+GPU_WHISPER_MODEL = "turbo"
 OPENROUTER_TRANSCRIPTIONS_URL = "https://openrouter.ai/api/v1/audio/transcriptions"
 
 _OPENROUTER_API_KEY_ENV = "OPENROUTER_API_KEY"

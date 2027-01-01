@@ -39,7 +39,7 @@ One doc per video would only be preferable if the product were "which videos men
 | Filter by playlist name | `playlist_ids` and `playlist_titles` are `string[]` fields with `facet: true` on both collections: `filter_by=playlist_titles:=\`MIT 6.006 ...\`` or `playlist_ids:=PL...`. Arrays support a video belonging to multiple playlists. | Yes — array facets are indexed per-element. |
 | Filter by view count (e.g. `> X`) | `view_count` is `int64` (not `int32`: some YouTube videos exceed 2.1B views) with `sort: true` on both collections: `filter_by=view_count:>1000000`. | Yes — numeric range filter on a single indexed numeric field. |
 | Distinct channel names | Facet query on the small `videos` collection: `q=*&facet_by=channel&per_page=0&max_facet_values=250` returns every distinct channel and its video count. Same for `facet_by=playlist_titles`. | Yes — operates on one doc per video, not on segments. `max_facet_values` caps the list; if you ever have >1000 channels, add a tiny `channels` collection or cache the facet result. |
-| Other metadata filters/sorts | `upload_date_ts` (int64, sortable/filterable for date ranges), `duration_seconds` (int32, range filter "long lectures only"), `language` (facet), `transcript_source` (`local`/`openrouter` facet), `like_count` (int64, sortable), and `view_count` as default popularity tiebreaker. | Yes — all numeric/enum fields are filterable/sortable; long text fields are stored-only. |
+| Other metadata filters/sorts | `upload_date_ts` (int64, sortable/filterable for date ranges), `duration_seconds` (int32, range filter "long lectures only"), `language` (facet), `transcript_source` (`local`/`gpu`/`openrouter` facet), `like_count` (int64, sortable), and `view_count` as default popularity tiebreaker. | Yes — all numeric/enum fields are filterable/sortable; long text fields are stored-only. |
 | Result → exact moment link | Every segment hit returns `video_id`, `start_ms`, `end_ms`; link to `https://www.youtube.com/watch?v={video_id}&t={start_ms // 1000}s`. | Yes — returned in the same query. |
 
 ### BM25 caveat (read this)
@@ -268,8 +268,8 @@ q=*&query_by=content&filter_by=video_id:=HtSuA80QTyo&sort_by=segment_index:asc&p
 
 `python3 -m transcription_pipeline.search_index <logs_dir>`:
 
-1. Parses every `.log` file (`parse_log_file`) into video metadata + transcript sections (`local` / `openrouter`, status, model, language, timestamps in ms).
-2. Chooses **one canonical transcript per video** (`--source auto` prefers `openrouter`, falls back to `local`; override with `--source local` or `--source openrouter`). Only one transcript is indexed per video so results don't contain duplicate videos from both modes. `videos.available_transcript_sources` records which providers exist.
+1. Parses every `.log` file (`parse_log_file`) into video metadata + transcript sections (`local` / `gpu` / `openrouter`, status, model, language, timestamps in ms).
+2. Chooses **one canonical transcript per video** (`--source auto` prefers `openrouter`, then `gpu`, then `local`; override with `--source local`, `--source gpu`, or `--source openrouter`). Only one transcript is indexed per video so results don't contain duplicate videos from multiple providers. `videos.available_transcript_sources` records which providers exist.
 3. For each video: deletes existing segments where `video_id:=<id>` (so a re-transcription with fewer/different segments can't leave stale docs), then upserts the `videos` document and the `transcript_segments` documents in batches (`action=upsert`).
 4. `--recreate` drops and recreates both collections; otherwise missing collections are created automatically.
 

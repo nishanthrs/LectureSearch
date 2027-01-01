@@ -15,6 +15,7 @@ RULE = "=" * 80
 
 PROVIDER_SECTIONS = (
     ("local", "TRANSCRIPTION: LOCAL (MLX Whisper)"),
+    ("gpu", "TRANSCRIPTION: GPU (faster-whisper)"),
     ("openrouter", "TRANSCRIPTION: OPENROUTER"),
 )
 

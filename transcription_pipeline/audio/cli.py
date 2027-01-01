@@ -23,6 +23,7 @@ from .search_index import (
     resolve_typesense_config,
 )
 from .transcribers import (
+    GPU_WHISPER_MODEL,
     LOCAL_WHISPER_MODEL,
     OPENROUTER_WHISPER_MODEL,
     TranscriptResult,
@@ -43,6 +44,7 @@ MODE_PROVIDERS: dict[str, tuple[str, ...]] = {
 
 MODELS = {
     "local": LOCAL_WHISPER_MODEL,
+    "gpu": GPU_WHISPER_MODEL,
     "openrouter": OPENROUTER_WHISPER_MODEL,
 }
 

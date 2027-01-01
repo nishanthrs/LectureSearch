@@ -224,6 +224,8 @@ def parse_video_log_text(text: str, path: Optional[Path] = None) -> ParsedVideoL
                 provider = "local"
             elif upper.startswith("OPENROUTER"):
                 provider = "openrouter"
+            elif upper.startswith("GPU"):
+                provider = "gpu"
             else:
                 provider = heading.lower()
             current_transcript = TranscriptSection(provider=provider, heading=heading)
@@ -407,11 +409,11 @@ def collect_log_files(paths: Sequence[str | Path]) -> list[Path]:
 def select_transcript(
     parsed: ParsedVideoLog, source: str = "auto"
 ) -> Optional[TranscriptSection]:
-    """Pick the transcript to index: ``auto`` prefers OpenRouter, then local."""
+    """Pick the transcript to index: ``auto`` prefers OpenRouter, then GPU, then local."""
     if source != "auto":
         section = parsed.transcripts.get(source)
         return section if section is not None and section.is_ok else None
-    for provider in ("openrouter", "local"):
+    for provider in ("openrouter", "gpu", "local"):
         section = parsed.transcripts.get(provider)
         if section is not None and section.is_ok:
             return section
@@ -1008,9 +1010,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--source",
-        choices=("auto", "local", "openrouter"),
+        choices=("auto", "local", "gpu", "openrouter"),
         default="auto",
-        help="Which transcript to index (default: auto, prefers openrouter then local).",
+        help=(
+            "Which transcript to index (default: auto, prefers openrouter, "
+            "then gpu, then local)."
+        ),
     )
     parser.add_argument(
         "--recreate",

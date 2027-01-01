@@ -115,6 +115,30 @@ Notes:
 * If a stage fails, the error is recorded in that video's log file and the CLI continues with the remaining videos (exit code is non-zero if any video failed).
 * When the input URL is a playlist, logs also record `playlist_ids` / `playlist_titles` so indexed videos can be filtered by playlist name.
 
+## Modal Batch Transcription (GPU Autoscaling)
+
+For large-scale batches, [`modal_app.py`](modal_app.py) runs the pipeline on Modal with a cost-aware split: CPU containers handle download, ffmpeg conversion, `.log` writing, and Typesense indexing, while only faster-whisper inference runs in an autoscaling GPU pool. See [`MODAL.md`](MODAL.md) for setup, Modal Secret/Volume details, env configuration, and commands.
+
+```sh
+# one-time: authenticate Modal + create Typesense Secret (remote endpoint)
+transcription_pipeline/.venv/bin/modal setup
+transcription_pipeline/.venv/bin/modal secret create lecturesearch-typesense \
+  TYPESENSE_HOST=typesense.example.com TYPESENSE_PORT=443 \
+  TYPESENSE_PROTOCOL=https TYPESENSE_API_KEY=...
+
+# full pipeline on an autoscaling GPU pool
+transcription_pipeline/.venv/bin/modal run --detach \
+  transcription_pipeline/audio/modal_app.py \
+  --url "https://www.youtube.com/playlist?list=..." --limit 25
+
+# foreground smoke test without Typesense
+transcription_pipeline/.venv/bin/modal run \
+  transcription_pipeline/audio/modal_app.py \
+  --url "https://www.youtube.com/watch?v=..." --limit 1 --no-index --wait
+```
+
+Modal logs use the `gpu` transcript provider (`[TRANSCRIPTION: GPU (faster-whisper)]`), which `search_index` parses alongside `local` and `openrouter`.
+
 ## Search Index (Typesense)
 
 The full data model, schema rationale, and query recipes are in [`DATA_MODEL.md`](DATA_MODEL.md). Pipeline architecture tradeoffs (combined vs split workers, triggers, memory vs disk, future embedding/summary stages) are in [`DESIGN.md`](DESIGN.md). Summary:
@@ -148,7 +172,7 @@ transcription_pipeline/.venv/bin/python3 -m transcription_pipeline.search_index 
 # Drop and rebuild both collections from scratch
 transcription_pipeline/.venv/bin/python3 -m transcription_pipeline.search_index transcription_pipeline/logs --recreate
 
-# Pick which transcript to index per video (default auto: openrouter, then local)
+# Pick which transcript to index per video (default auto: openrouter, then gpu, then local)
 transcription_pipeline/.venv/bin/python3 -m transcription_pipeline.search_index transcription_pipeline/logs --source local
 ```
 
